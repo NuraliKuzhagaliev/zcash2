@@ -135,13 +135,14 @@ Yes — tracked live to `$0.0001` precision from Overpay's `captured_cents` rece
   npm run settle                # Run isolated offline treasury & HMAC refund ticket audit (dry-run)
   ```
 
-### Vercel demo
+### Hosted demo (Vercel + Render)
 
-Live Judge Mode demo: https://overrule-theta.vercel.app — deploy with `vercel deploy --prod`.
+Live Judge Mode demo: https://overrule-theta.vercel.app
 
-- `public/` is served from the CDN; `api/index.ts` runs the same HTTP server as a Vercel Function (`src/server/bootstrap.ts` is shared with `npm start`).
+- **Vercel** serves `public/` from its CDN and proxies `/api/*` and `/vendor/pii-vault.js` to Render (`vercel.json`). Deploy with `vercel deploy --prod`.
+- **Render** runs `npm start` as a single process (`overrule-api`, Node 22) and redeploys on every push to its branch. A single instance is required: orders live in SQLite and RAM. Environment: `HOST=0.0.0.0`, `JUDGE_MODE=true`, `CLIENT_IP_HEADER=x-vercel-forwarded-for`.
 - Payments and inference are **simulated**. Do not set `OVERPAY_TOKEN` there while `JUDGE_MODE=true`: anyone could simulate a payment and spend your real credits.
-- Orders live in `/tmp` and RAM of a single function instance. They are lost when it is recycled, and simultaneous visitors may land on different instances and get `order_not_found`. Run `npm start` on a persistent host for live Zcash payments.
+- The free Render plan has no persistent disk and sleeps when idle: orders are lost on restart, and the first request after a pause is slow.
 
 ---
 
