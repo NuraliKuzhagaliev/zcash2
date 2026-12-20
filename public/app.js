@@ -1,8 +1,9 @@
 import { redactIntoVault, rehydrateWithVault } from '/vendor/pii-vault.js';
 import { I18N } from '/i18n.js';
+import { initFx, moveIndicator, renderHeroDoc, scrambleTo, splitWords, tickTo } from '/fx.js';
 
 const state = {
-  lang: 'ru',
+  lang: 'en',
   activeTab: 'desk',
   bootstrap: null,
   selectedPresetId: null,
@@ -75,8 +76,13 @@ function applyTranslations() {
     if (key) el.setAttribute('placeholder', t(key));
   });
   document.querySelectorAll('.lang-btn').forEach((btn) => {
-    btn.classList.toggle('active', btn.getAttribute('data-lang') === state.lang);
+    const active = btn.getAttribute('data-lang') === state.lang;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
   });
+  document.querySelectorAll('[data-split]').forEach(splitWords);
+  document.querySelectorAll('.tabs, .lang-switch').forEach(moveIndicator);
+  renderHeroDoc(t('heroDoc'));
   renderPresets();
   updatePrivacyXray();
   updateBreakEvenSimulator();
@@ -95,6 +101,8 @@ function switchTab(tabName) {
     btn.classList.toggle('active', active);
     btn.setAttribute('aria-selected', String(active));
   });
+  moveIndicator(document.querySelector('.tabs'));
+  $(`tab-${tabName}`).classList.add('rise');
   if (tabName === 'econ') {
     void refreshEconomics();
   }
@@ -311,8 +319,9 @@ async function createSingleCaseZcashInvoice() {
     }
     state.activeOrder = data.order;
     state.activeReport = null;
-    $('result-section').classList.add('hidden');
+    hideResult();
     renderActiveCheckout();
+    $('active-checkout-card').scrollIntoView({ block: 'start' });
     startOrderPolling();
   } catch (err) {
     showOrderError(err instanceof Error ? err.message : 'Network error');
@@ -376,6 +385,7 @@ function renderActiveCheckout() {
     return;
   }
   card.classList.remove('hidden');
+  card.classList.toggle('beam', ord.status === 'awaiting_payment' || ord.status === 'partially_paid');
 
   if (ord.qrSvg) {
     $('checkout-qr-box').innerHTML = ord.qrSvg;
@@ -493,15 +503,28 @@ async function simulateJudgePaymentForActiveOrder() {
   }
 }
 
+function hideResult() {
+  $('result-section').classList.add('hidden');
+  $('step-3').classList.add('hidden');
+}
+
+function setLoaderPass(pass) {
+  $('pass-1').className = pass === 1 ? 'active' : 'done';
+  $('pass-2').className = pass === 2 ? 'active' : '';
+}
+
 async function executeOrderAnalysis(orderId) {
   const loadingCard = $('analysis-loading-card');
-  const loadingStep = $('analysis-loading-step');
-  $('result-section').classList.add('hidden');
+  hideResult();
+  $('execute-row').classList.add('hidden');
+  setLoaderPass(1);
   loadingCard.classList.remove('hidden');
-  loadingStep.textContent = t('runningPass1');
+  loadingCard.scrollIntoView({ block: 'center' });
+  // Keep both passes readable even when the simulated inference answers instantly
+  const minimumDisplay = new Promise((resolve) => setTimeout(resolve, 2200));
 
   const stepTimer = setTimeout(() => {
-    loadingStep.textContent = t('runningPass2');
+    setLoaderPass(2);
   }, 1100);
 
   try {
@@ -509,6 +532,7 @@ async function executeOrderAnalysis(orderId) {
       method: 'POST',
     });
     const data = await res.json();
+    await minimumDisplay;
     clearTimeout(stepTimer);
     loadingCard.classList.add('hidden');
 
@@ -523,6 +547,7 @@ async function executeOrderAnalysis(orderId) {
     state.activeReport = data.report || null;
     state.viewHydratedDoc = true;
     renderOutcomeResult();
+    $('step-3').scrollIntoView({ block: 'start' });
   } catch (err) {
     clearTimeout(stepTimer);
     loadingCard.classList.add('hidden');
@@ -537,6 +562,7 @@ function renderOutcomeResult() {
 
   const sec = $('result-section');
   sec.classList.remove('hidden');
+  $('step-3').classList.remove('hidden');
 
   const isRefunded = ord.status === 'refunded_no_finding' || rep?.outcomeVerdict === 'NO_ACTIONABLE_CLAIM';
   const verdictBadge = $('result-verdict-badge');
@@ -561,8 +587,8 @@ function renderOutcomeResult() {
     const flist = $('findings-list');
     flist.innerHTML = rep.findings
       .map(
-        (f) => `
-        <div class="finding-item">
+        (f, i) => `
+        <div class="finding-item rise" style="--i: ${i}">
           <div style="display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px;">
             <strong>${escapeHtml(f.title)}</strong>
             <span class="pill gold">${escapeHtml(f.contestedAmountDisplay)}</span>
@@ -600,12 +626,36 @@ function renderOutcomeResult() {
   }
 }
 
+/** Plain text of the document as currently shown; copy and download use it, never the animated DOM. */
+function currentDocumentText() {
+  const template = state.activeReport?.remedyDocumentTemplate || '';
+  return state.viewHydratedDoc ? rehydrateWithVault(template, state.vaultEntries) : template;
+}
+
 function renderDocumentPreview() {
   const rep = state.activeReport;
   if (!rep) return;
-  const rawTemplate = rep.remedyDocumentTemplate || '';
-  const hydrated = rehydrateWithVault(rawTemplate, state.vaultEntries);
-  $('remedy-doc-box').textContent = state.viewHydratedDoc ? hydrated : rawTemplate;
+  const box = $('remedy-doc-box');
+  if (state.viewHydratedDoc) {
+    const originals = new Map(state.vaultEntries.map((e) => [e.token, e.original]));
+    box.replaceChildren();
+    let order = 0;
+    for (const part of (rep.remedyDocumentTemplate || '').split(/(\{\{[A-Z]+_\d+\}\})/)) {
+      const original = originals.get(part);
+      if (original === undefined) {
+        box.append(part);
+        continue;
+      }
+      const span = document.createElement('span');
+      span.className = 'hydrated';
+      span.textContent = part;
+      box.append(span);
+      scrambleTo(span, original, { delay: 350 + order * 160 });
+      order += 1;
+    }
+  } else {
+    box.textContent = rep.remedyDocumentTemplate || '';
+  }
   $('btn-view-hydrated').className = 'btn btn-sm ' + (state.viewHydratedDoc ? 'btn-primary' : 'btn-secondary');
   $('btn-view-raw-ai').className = 'btn btn-sm ' + (!state.viewHydratedDoc ? 'btn-primary' : 'btn-secondary');
 }
@@ -757,19 +807,19 @@ async function refreshEconomics() {
     const data = await res.json();
     const s = data.summary;
 
-    $('kpi-revenue').textContent = `$${(s.keptRevenueCents / 100).toFixed(2)}`;
+    tickTo($('kpi-revenue'), `$${(s.keptRevenueCents / 100).toFixed(2)}`);
     $('kpi-revenue-sub').textContent =
       `Gross $${(s.grossRevenueCents / 100).toFixed(2)} − Refunded $${(s.refundedRevenueCents / 100).toFixed(2)} (${s.completedCases} won, ${s.refundedCases} refunded · ${s.liveZcashOrdersCount} live ZEC)`;
 
-    $('kpi-aicost').textContent = `$${(s.totalInferenceCapturedCents / 100).toFixed(4)}`;
+    tickTo($('kpi-aicost'), `$${(s.totalInferenceCapturedCents / 100).toFixed(4)}`);
     $('kpi-aicost-sub').textContent =
       `Avg $${(s.avgCostPerCaseCents / 100).toFixed(4)}/case · Sunk on refunds: $${(s.sunkRefundInferenceCents / 100).toFixed(4)}`;
 
-    $('kpi-margin').textContent = `$${(s.netMarginCents / 100).toFixed(4)} (${s.grossMarginPercent}%)`;
+    tickTo($('kpi-margin'), `$${(s.netMarginCents / 100).toFixed(4)} (${s.grossMarginPercent}%)`);
     $('kpi-margin-sub').textContent =
       `Active Aid Vouchers: ${s.activeAidVouchers} · Redeemed: ${s.redeemedAidVouchers}`;
 
-    $('kpi-coverage').textContent = s.coverageMultiple ? `${s.coverageMultiple}×` : '∞ (No spend yet)';
+    tickTo($('kpi-coverage'), s.coverageMultiple ? `${s.coverageMultiple}×` : '∞ (No spend yet)');
     $('kpi-allowance-sub').textContent = data.overpayTelemetry.configured
       ? `Overpay Balance: ${data.overpayTelemetry.formattedBalance ?? '—'} · Allowance: ${(data.overpayTelemetry.allowanceAddress ?? 'u1...').slice(0, 16)}…`
       : 'Set OVERPAY_TOKEN in .env to link live standing Zcash allowance_address';
@@ -789,7 +839,7 @@ async function refreshEconomics() {
             <td><span class="pill ${row.isSimulatedInference ? 'simulated' : 'gold'}">${escapeHtml(row.inferenceMode || '—')}</span></td>
             <td style="font-family: var(--font-mono);">$${(row.priceUsdCents / 100).toFixed(2)}</td>
             <td style="font-family: var(--font-mono);">$${(row.capturedCents / 100).toFixed(4)}</td>
-            <td style="font-family: var(--font-mono); color: ${row.netMarginCents >= 0 ? '#6ee7b7' : '#fca5a5'};">$${(row.netMarginCents / 100).toFixed(4)}</td>
+            <td style="font-family: var(--font-mono); color: ${row.netMarginCents >= 0 ? 'var(--emerald-text)' : 'var(--ruby-text)'};">$${(row.netMarginCents / 100).toFixed(4)}</td>
             <td style="font-family: var(--font-mono);">${row.piiRedactedCount} masked</td>
           </tr>
         `,
@@ -828,28 +878,70 @@ function updateBreakEvenSimulator() {
   const maxRefundCeiling = Math.max(0, Math.min(99.9, (1 - estCostCents / priceCents) * 100));
   const profitable = netProfitCents > 0;
 
+  const refundShare = Math.min(100, refundPct);
+  const aiShare = Math.min(100 - refundShare, (estCostCents / priceCents) * 100);
+  const profitShare = Math.max(0, 100 - refundShare - aiShare);
+
   $('sim-output-card').innerHTML = `
     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
       <strong>${escapeHtml(t('simForecastTitle'))}</strong>
       <span class="pill ${profitable ? 'live' : 'danger'}">${escapeHtml(profitable ? t('simProfitable') : t('simNetLoss'))}</span>
     </div>
+    <div class="split-bar" aria-hidden="true">
+      <span style="width: ${profitShare}%; background: var(--emerald);"></span>
+      <span style="width: ${aiShare}%; min-width: 3px; background: var(--zec-gold);"></span>
+      <span style="width: ${refundShare}%; background: var(--ruby);"></span>
+    </div>
+    <div class="split-legend">
+      <span><i style="background: var(--emerald);"></i>${escapeHtml(t('simLegendProfit'))}</span>
+      <span><i style="background: var(--zec-gold);"></i>${escapeHtml(t('simLegendAi'))}</span>
+      <span><i style="background: var(--ruby);"></i>${escapeHtml(t('simLegendRefund'))}</span>
+    </div>
     <div style="font-family: var(--font-mono); font-size: 0.82rem; display: grid; gap: 7px;">
       <div>${escapeHtml(t('simKeptRevRow'))} : <strong>$${(expectedKeptCents / 100).toFixed(4)}</strong></div>
       <div>${escapeHtml(t('simTokenCostRow'))} : <strong>$${(estCostCents / 100).toFixed(5)}</strong> (${estCostCents.toFixed(3)}¢)</div>
-      <div>${escapeHtml(t('simNetProfitRow'))} : <strong style="color: ${profitable ? '#6ee7b7' : '#fca5a5'};">$${(netProfitCents / 100).toFixed(4)} (${marginPct.toFixed(1)}%)</strong></div>
+      <div>${escapeHtml(t('simNetProfitRow'))} : <strong style="color: ${profitable ? 'var(--emerald-text)' : 'var(--ruby-text)'};">$${(netProfitCents / 100).toFixed(4)} (${marginPct.toFixed(1)}%)</strong></div>
       <div>${escapeHtml(t('simMaxRefundRow'))} : <strong>${maxRefundCeiling.toFixed(1)}%</strong></div>
     </div>
   `;
 }
 
 /* ==================== BOOTSTRAP & EVENT WIRING ==================== */
+/** The hosted demo API sleeps when idle, so explain the wait and retry instead of failing at once. */
+async function fetchBootstrap() {
+  const noteTimer = setTimeout(() => {
+    const note = document.createElement('p');
+    note.className = 'wake-note';
+    note.setAttribute('role', 'status');
+    note.dataset.i18n = 'wakeNote';
+    note.textContent = t('wakeNote');
+    $('presets-grid').append(note);
+  }, 2500);
+  try {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        const res = await fetch('/api/bootstrap');
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return await res.json();
+      } catch (err) {
+        if (attempt >= 3) throw err;
+        await new Promise((resolve) => setTimeout(resolve, 2500));
+      }
+    }
+  } finally {
+    clearTimeout(noteTimer);
+  }
+}
+
 async function init() {
+  applyTranslations();
+  initFx();
   document.querySelectorAll('.tab-btn').forEach((btn) => {
     btn.addEventListener('click', () => switchTab(btn.getAttribute('data-tab') || 'desk'));
   });
   document.querySelectorAll('.lang-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
-      state.lang = btn.getAttribute('data-lang') || 'ru';
+      state.lang = btn.getAttribute('data-lang') || 'en';
       if (state.selectedPresetId && state.bootstrap) {
         const preset = state.bootstrap.presets.find((p) => p.id === state.selectedPresetId);
         if (preset) {
@@ -877,7 +969,7 @@ async function init() {
     $('custom-mask-input').value = '';
     $('order-form-error').classList.add('hidden');
     $('active-checkout-card').classList.add('hidden');
-    $('result-section').classList.add('hidden');
+    hideResult();
     renderPresets();
     updatePrivacyXray();
   });
@@ -918,7 +1010,7 @@ async function init() {
   });
 
   $('btn-copy-doc').addEventListener('click', async () => {
-    await navigator.clipboard.writeText($('remedy-doc-box').textContent || '').catch(() => null);
+    await navigator.clipboard.writeText(currentDocumentText()).catch(() => null);
     const old = $('btn-copy-doc').textContent;
     $('btn-copy-doc').textContent = t('copiedMsg');
     setTimeout(() => {
@@ -927,7 +1019,7 @@ async function init() {
   });
 
   $('btn-download-doc').addEventListener('click', () => {
-    const content = $('remedy-doc-box').textContent || '';
+    const content = currentDocumentText();
     const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
@@ -940,7 +1032,7 @@ async function init() {
     if (state.pendingReplacementSecret) {
       setPayMode('voucher');
       $('voucher-code-input').value = state.pendingReplacementSecret;
-      window.scrollTo({ top: 280, behavior: 'smooth' });
+      $('form-pay-voucher').scrollIntoView({ block: 'center' });
     }
   });
 
@@ -972,6 +1064,7 @@ async function init() {
       switchTab('desk');
       setPayMode('voucher');
       $('voucher-code-input').value = state.aidCandidates[0].code;
+      $('form-pay-voucher').scrollIntoView({ block: 'center' });
     }
   });
 
@@ -980,13 +1073,12 @@ async function init() {
   $('sim-model-select').addEventListener('change', updateBreakEvenSimulator);
 
   try {
-    const res = await fetch('/api/bootstrap');
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    state.bootstrap = await res.json();
+    state.bootstrap = await fetchBootstrap();
     renderTopStatus();
     await regenerateAidCandidates();
-    applyTranslations();
-    if (state.bootstrap.presets?.[0]) {
+    renderPresets();
+    // Do not overwrite text the visitor pasted while the server was waking up
+    if (state.bootstrap.presets?.[0] && !$('raw-doc-input').value.trim()) {
       loadPreset(state.bootstrap.presets[0]);
     }
     updateBreakEvenSimulator();

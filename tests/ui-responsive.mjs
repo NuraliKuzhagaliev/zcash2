@@ -71,6 +71,8 @@ try {
 
     await page.goto(url, { waitUntil: 'networkidle' });
     await page.waitForSelector('#presets-grid .preset-card');
+    assert.equal(await page.evaluate(() => document.documentElement.lang), 'en', 'UI must open in English');
+    assert.match(await page.textContent('#btn-create-invoice'), /Create Shielded Zcash Invoice/);
 
     await page.click('#btn-toggle-vault');
     await page.click('#btn-create-invoice');

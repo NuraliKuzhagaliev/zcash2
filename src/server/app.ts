@@ -799,7 +799,9 @@ export function createOverruleHttpServer(deps: AppDependencies): Server {
                 ? 'application/javascript; charset=utf-8'
                 : ext === '.svg'
                   ? 'image/svg+xml'
-                  : 'application/octet-stream';
+                  : ext === '.woff2'
+                    ? 'font/woff2'
+                    : 'application/octet-stream';
         const content = readFileSync(safePath);
         res.writeHead(200, {
           'Content-Type': mime,

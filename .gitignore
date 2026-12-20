@@ -11,3 +11,4 @@ dist/
 *.log
 screenshots-tmp/
 .vercel/
+public/vendor/

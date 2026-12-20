@@ -5,7 +5,7 @@
 - **Primary Category:** Category I — Payments, Finance & Commerce
 - **Sponsor Challenge:** Overpay Challenge — Open for Business
 - **Network:** Zcash **Testnet** (`TAZ`, NU8 Ironwood shielded pool via `ZIP-316` Orchard receiver encoding — no real funds used)
-- **Languages:** Russian (`RU`), Kazakh (`KZ`), English (`EN`)
+- **Languages:** English (`EN`, default), Russian (`RU`), Kazakh (`KZ`)
 - **License:** [MIT](LICENSE)
 
 ---
@@ -139,7 +139,7 @@ Yes — tracked live to `$0.0001` precision from Overpay's `captured_cents` rece
 
 Live Judge Mode demo: https://overrule-theta.vercel.app
 
-- **Vercel** serves `public/` from its CDN and proxies `/api/*` and `/vendor/pii-vault.js` to Render (`vercel.json`). Deploy with `vercel deploy --prod`.
+- **Vercel** serves `public/` from its CDN and proxies `/api/*` to Render (`vercel.json`). Its build step (`scripts/build-static.mjs`) ships the PII vault as a static file, so masking works even while Render is asleep. Deploy with `vercel deploy --prod`.
 - **Render** runs `npm start` as a single process (`overrule-api`, Node 22) and redeploys on every push to its branch. A single instance is required: orders live in SQLite and RAM. Environment: `HOST=0.0.0.0`, `JUDGE_MODE=true`, `CLIENT_IP_HEADER=x-vercel-forwarded-for`.
 - Payments and inference are **simulated**. Do not set `OVERPAY_TOKEN` there while `JUDGE_MODE=true`: anyone could simulate a payment and spend your real credits.
 - The free Render plan has no persistent disk and sleeps when idle: orders are lost on restart, and the first request after a pause is slow.

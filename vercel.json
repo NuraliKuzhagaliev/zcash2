@@ -2,16 +2,12 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
   "installCommand": "",
-  "buildCommand": "",
+  "buildCommand": "node scripts/build-static.mjs",
   "outputDirectory": "public",
   "rewrites": [
     {
       "source": "/api/:path*",
       "destination": "https://overrule-api.onrender.com/api/:path*"
-    },
-    {
-      "source": "/vendor/pii-vault.js",
-      "destination": "https://overrule-api.onrender.com/vendor/pii-vault.js"
     }
   ],
   "headers": [
@@ -33,6 +29,15 @@
         {
           "key": "X-Frame-Options",
           "value": "DENY"
+        }
+      ]
+    },
+    {
+      "source": "/fonts/(.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=31536000, immutable"
         }
       ]
     }

@@ -1,9 +1,13 @@
 <!doctype html>
-<html lang="ru">
+<html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Overrule — Shielded Zcash & Overpay AI Remedy Desk</title>
+  <title>Overrule: fight the bill, keep your name out of it</title>
+  <meta name="description" content="Overrule finds unlawful charges in a debt notice, clinic bill or payslip and drafts your dispute letter. Your identity is masked in the browser and you pay in shielded Zcash." />
+  <meta name="theme-color" content="#0d0c0a" />
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="preload" href="/fonts/geologica-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -21,64 +25,107 @@
     </div>
   </div>
 
-  <div class="wrap">
-    <!-- Top Header -->
-    <header class="topbar">
-      <div class="brand">
-        <div class="brand-mark" aria-hidden="true">⛨</div>
-        <div>
-          <p class="brand-title">Overrule</p>
-          <p class="brand-sub" data-i18n="brandTagline">Приватный ИИ-защитник для чувствительных споров</p>
-        </div>
-      </div>
-
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="/" aria-label="Overrule home">
+        <svg class="brand-mark" viewBox="0 0 34 34" aria-hidden="true"><rect width="34" height="34" rx="8" fill="#efe8d8"/><path d="M8 10h18M8 24h12" stroke="#1d1a14" stroke-width="2.6" stroke-linecap="round"/><rect x="7" y="14" width="20" height="6" rx="1.5" fill="#f4b728"/></svg>
+        <span class="brand-title">Overrule</span>
+      </a>
       <div class="topbar-controls">
         <nav class="tabs" role="tablist" aria-label="Workspace sections">
-          <button type="button" id="tab-btn-desk" class="tab-btn active" data-tab="desk" role="tab" aria-selected="true" aria-controls="tab-desk" data-i18n="navDesk">1. Разбор и защита</button>
-          <button type="button" id="tab-btn-aid" class="tab-btn" data-tab="aid" role="tab" aria-selected="false" aria-controls="tab-aid" data-i18n="navAid">2. Групповые ваучеры</button>
-          <button type="button" id="tab-btn-econ" class="tab-btn" data-tab="econ" role="tab" aria-selected="false" aria-controls="tab-econ" data-i18n="navEcon">3. Экономика Overpay</button>
+          <button type="button" id="tab-btn-desk" class="tab-btn active" data-tab="desk" role="tab" aria-selected="true" aria-controls="tab-desk" data-i18n="navDesk">Dispute desk</button>
+          <button type="button" id="tab-btn-aid" class="tab-btn" data-tab="aid" role="tab" aria-selected="false" aria-controls="tab-aid" data-i18n="navAid">Aid vouchers</button>
+          <button type="button" id="tab-btn-econ" class="tab-btn" data-tab="econ" role="tab" aria-selected="false" aria-controls="tab-econ" data-i18n="navEcon">Unit economics</button>
         </nav>
-
         <div class="lang-switch" role="group" aria-label="Interface language">
-          <button type="button" class="lang-btn active" data-lang="ru">RU</button>
-          <button type="button" class="lang-btn" data-lang="kz">KZ</button>
-          <button type="button" class="lang-btn" data-lang="en">EN</button>
+          <button type="button" class="lang-btn active" data-lang="en" aria-pressed="true">EN</button>
+          <button type="button" class="lang-btn" data-lang="ru" aria-pressed="false">RU</button>
+          <button type="button" class="lang-btn" data-lang="kz" aria-pressed="false">KZ</button>
         </div>
       </div>
-    </header>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div id="global-error" class="alert-banner error hidden" role="alert"></div>
+
+    <!-- ==================== TAB 1: DISPUTE & REMEDY DESK ==================== -->
+    <main id="tab-desk" role="tabpanel" aria-labelledby="tab-btn-desk">
+      <section class="hero-main">
+        <canvas id="hero-canvas" aria-hidden="true"></canvas>
+        <div class="hero-grid">
+          <div>
+            <h1 data-i18n="heroTitle" data-split>Fight the bill. Keep your name out of it.</h1>
+            <p class="lede" data-i18n="heroSubtitle">Overrule finds the unlawful charges in a debt notice, clinic bill or payslip and drafts your dispute letter. Your name, ID and account number are masked before anything leaves the browser. You pay in shielded Zcash, and you are refunded if nothing is found.</p>
+            <div class="hero-cta">
+              <a class="btn btn-primary btn-lg" href="#workspace" data-i18n="heroCta">Try a sample case</a>
+              <a class="btn btn-secondary btn-lg" href="#how" data-i18n="heroCta2">See who sees what</a>
+            </div>
+          </div>
+          <div class="hero-stage" id="hero-stage">
+            <div class="paper scanning" id="hero-paper">
+              <div class="paper-layer" id="paper-masked"></div>
+              <div class="paper-layer" id="paper-raw" aria-hidden="true"></div>
+              <span class="paper-window" aria-hidden="true"></span>
+              <span class="scan-bar" aria-hidden="true"></span>
+            </div>
+            <p class="paper-caption">
+              <span data-i18n="paperCaption">The window shows what only your browser can read.</span>
+              <button type="button" class="link-btn" id="btn-rescan" data-i18n="paperRescan">Scan again</button>
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section class="flow" id="how">
+        <h2 class="section-title" data-i18n="flowTitle" data-reveal></h2>
+        <p class="section-sub" data-i18n="flowSubtitle" data-reveal></p>
+        <ol class="flow-track">
+          <li class="flow-node" data-reveal style="--n: 0">
+            <svg viewBox="0 0 34 34" aria-hidden="true"><rect x="4" y="6" width="26" height="22" rx="3"/><path d="M4 12h26M10 18h5M19 18h5M10 23h14"/></svg>
+            <h3 data-i18n="flowBrowserTitle"></h3>
+            <p data-i18n="flowBrowserText"></p>
+            <span class="flow-sees" data-i18n="flowBrowserSees"></span>
+          </li>
+          <li class="flow-node" data-reveal style="--n: 1">
+            <svg viewBox="0 0 34 34" aria-hidden="true"><path d="M17 3.5 28 8v8c0 7-4.600 12-11 14.500C10.600 28 6 23 6 16V8z"/><path d="M13 12h8l-8 9h8"/></svg>
+            <h3 data-i18n="flowZcashTitle"></h3>
+            <p data-i18n="flowZcashText"></p>
+            <span class="flow-sees" data-i18n="flowZcashSees"></span>
+          </li>
+          <li class="flow-node" data-reveal style="--n: 2">
+            <svg viewBox="0 0 34 34" aria-hidden="true"><path d="M5 9h15M5 15h10M5 21h8"/><circle cx="22" cy="20" r="6"/><path d="m26.500 24.500 4 4M19.500 20l2 2 3-3.500"/></svg>
+            <h3 data-i18n="flowAiTitle"></h3>
+            <p data-i18n="flowAiText"></p>
+            <span class="flow-sees" data-i18n="flowAiSees"></span>
+          </li>
+          <li class="flow-node" data-reveal style="--n: 3">
+            <svg viewBox="0 0 34 34" aria-hidden="true"><path d="M8 4h13l6 6v20H8z"/><path d="M21 4v6h6M12 16h11M12 21h11M12 26h6"/></svg>
+            <h3 data-i18n="flowLetterTitle"></h3>
+            <p data-i18n="flowLetterText"></p>
+            <span class="flow-sees" data-i18n="flowLetterSees"></span>
+          </li>
+        </ol>
+      </section>
 
     <!-- Prominent Judge Simulation Notice + Verified Real Testnet TxIDs right beside it -->
     <section class="judge-callout" id="judge-callout">
       <div>
         <span class="pill simulated" style="margin-right: 8px;">SIMULATED (JUDGE MODE ENABLED)</span>
-        <span id="judge-callout-text" data-i18n="judgeCalloutText">
-          Без кошелька и монет можно нажать SIMULATED оплату; рядом — настоящие проверенные транзакции Zcash Testnet (npm run test:live):
-        </span>
+        <span id="judge-callout-text" data-i18n="judgeCalloutText"></span>
       </div>
       <div class="judge-callout-links" id="verified-tx-strip"></div>
     </section>
 
-    <div id="global-error" class="alert-banner error hidden" role="alert"></div>
-
-    <!-- ==================== TAB 1: DISPUTE & REMEDY DESK ==================== -->
-    <main id="tab-desk" role="tabpanel" aria-labelledby="tab-btn-desk">
-      <section class="hero">
-        <h1 data-i18n="heroTitle">Оспорьте несправедливый счёт, долг МФО или удержание — не раскрывая ФИО и ИИН облаку ИИ</h1>
-        <p data-i18n="heroSubtitle"></p>
-        <div class="hero-pills">
-          <span class="pill live" data-i18n="whyZcashPill1"></span>
-          <span class="pill gold" data-i18n="whyZcashPill2"></span>
-          <span class="pill live" data-i18n="whyZcashPill3"></span>
-        </div>
-      </section>
+      <div class="step-head" id="workspace"><span class="step-num">1</span><h2 data-i18n="step1"></h2></div>
 
       <!-- 4 Instant Test Scenarios -->
       <section class="presets-box" aria-label="Sample scenarios">
         <div class="presets-header">
           <span class="presets-label" data-i18n="presetsLabel"></span>
-          <button type="button" class="btn btn-secondary btn-sm" id="btn-clear-doc" data-i18n="clearBtn">Очистить поле</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-clear-doc" data-i18n="clearBtn"></button>
         </div>
-        <div class="presets-grid" id="presets-grid"></div>
+        <div class="presets-grid" id="presets-grid"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>
       </section>
 
       <!-- Split-Screen: Local Raw Editor vs Live Privacy X-Ray -->
@@ -86,17 +133,17 @@
         <!-- Left: Browser-Local Raw Document -->
         <div class="card">
           <div class="card-head">
-            <h2 class="card-title" data-i18n="editorTitle">Исходный документ</h2>
+            <h2 class="card-title" data-i18n="editorTitle"></h2>
             <span class="pill gold">Browser RAM Only</span>
           </div>
 
           <div class="field-group">
-            <label class="field-label" for="case-category" data-i18n="categoryLabel">Категория спора</label>
+            <label class="field-label" for="case-category" data-i18n="categoryLabel"></label>
             <select id="case-category" class="select">
-              <option value="mfo_debt" data-i18n="cat_mfo_debt">Долги, пени МФО и аресты ЧСИ</option>
-              <option value="medical_bill" data-i18n="cat_medical_bill">Медицинские счета и навязанные услуги</option>
-              <option value="workplace_penalty" data-i18n="cat_workplace_penalty">Незаконные штрафы и удержания зарплаты</option>
-              <option value="family_exit" data-i18n="cat_family_exit">Семейно-финансовый контроль и защита активов</option>
+              <option value="mfo_debt" data-i18n="cat_mfo_debt"></option>
+              <option value="medical_bill" data-i18n="cat_medical_bill"></option>
+              <option value="workplace_penalty" data-i18n="cat_workplace_penalty"></option>
+              <option value="family_exit" data-i18n="cat_family_exit"></option>
             </select>
           </div>
 
@@ -121,7 +168,7 @@
 
           <div class="xray-stats">
             <div>
-              <span style="color: var(--text-muted);" data-i18n="xrayLockedCount">Заперто в RAM:</span>
+              <span style="color: var(--text-muted);" data-i18n="xrayLockedCount"></span>
               <strong id="xray-count-num" style="color: var(--zec-gold-text); font-family: var(--font-mono); margin-left: 4px;">0</strong>
               <span id="xray-category-pills" style="margin-left: 6px;"></span>
             </div>
@@ -143,10 +190,12 @@
         </div>
       </section>
 
+      <div class="step-head"><span class="step-num">2</span><h2 data-i18n="step2"></h2></div>
+
       <!-- Payment / Voucher Initiation Card -->
       <section class="card" style="margin-bottom: 20px;">
         <div class="card-head">
-          <h2 class="card-title" data-i18n="payModeTitle">Способ анонимной оплаты</h2>
+          <h2 class="card-title" data-i18n="payModeTitle"></h2>
           <div id="single-price-badge" class="pill gold">—</div>
         </div>
 
@@ -177,9 +226,9 @@
       </section>
 
       <!-- Active Zcash Checkout & QR Card -->
-      <section id="active-checkout-card" class="card hidden" style="margin-bottom: 20px;">
+      <section id="active-checkout-card" class="card rise hidden" style="margin-bottom: 20px;">
         <div class="card-head">
-          <h2 class="card-title" data-i18n="checkoutTitle">Счёт на оплату в экранированном Zcash</h2>
+          <h2 class="card-title" data-i18n="checkoutTitle"></h2>
           <div style="display: flex; flex-wrap: wrap; gap: 8px;" id="checkout-status-pills"></div>
         </div>
 
@@ -203,9 +252,9 @@
             <div class="mono-box" id="checkout-uri"></div>
 
             <div class="action-row">
-              <a id="btn-open-wallet" class="btn btn-primary" href="#" data-i18n="openWalletBtn">Открыть в кошельке</a>
-              <button type="button" class="btn btn-secondary" id="btn-copy-uri" data-i18n="copyUriBtn">Скопировать URI</button>
-              <button type="button" class="btn btn-secondary" id="btn-poll-now" data-i18n="checkChainBtn">Проверить блокчейн</button>
+              <a id="btn-open-wallet" class="btn btn-primary" href="#" data-i18n="openWalletBtn"></a>
+              <button type="button" class="btn btn-secondary" id="btn-copy-uri" data-i18n="copyUriBtn"></button>
+              <button type="button" class="btn btn-secondary" id="btn-poll-now" data-i18n="checkChainBtn"></button>
               <button type="button" class="btn btn-simulated" id="btn-simulate-pay" data-i18n="simulatePayBtn">SIMULATE PAYMENT</button>
             </div>
           </div>
@@ -218,14 +267,17 @@
 
       <!-- 2-Pass AI Loading State -->
       <section id="analysis-loading-card" class="card loading-card hidden" aria-live="polite">
-        <div class="spinner"></div>
-        <p id="analysis-loading-step" style="font-weight: 700; margin: 0 0 6px;"></p>
+        <ol class="pass-list">
+          <li id="pass-1"><span class="pass-dot" aria-hidden="true"></span><span data-i18n="runningPass1"></span></li>
+          <li id="pass-2"><span class="pass-dot" aria-hidden="true"></span><span data-i18n="runningPass2"></span></li>
+        </ol>
         <p style="font-size: 0.82rem; color: var(--text-muted); margin: 0;">
           Overpay Metered Inference (`/api/v1/spend_authorizations` + `/api/v1/orders`) · Zero PII transmitted
         </p>
       </section>
 
       <!-- Outcome Report OR Automatic Outcome Refund Card -->
+      <div id="step-3" class="step-head hidden"><span class="step-num">3</span><h2 data-i18n="step3"></h2></div>
       <section id="result-section" class="card hidden">
         <div class="card-head">
           <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
@@ -362,7 +414,7 @@
         </div>
         <div class="kpi-card">
           <div class="kpi-label" data-i18n="kpiNetMargin"></div>
-          <div class="kpi-val" id="kpi-margin" style="color: #6ee7b7;">$0.0000</div>
+          <div class="kpi-val" id="kpi-margin" style="color: var(--emerald-text);">$0.0000</div>
           <div class="kpi-note" id="kpi-margin-sub"></div>
         </div>
         <div class="kpi-card">
@@ -455,6 +507,8 @@
         </div>
       </div>
     </section>
+
+    <footer class="site-foot" data-i18n="footNote"></footer>
   </div>
 
   <script type="module" src="/app.js"></script>
