@@ -32,7 +32,7 @@
    - Judge Mode runs out of the box in 1–2 commands with no wallet/coins/keys required, deriving real `ZIP-316` Bech32m/F4Jumble QR addresses and prominently labeling every simulated payment or simulated inference as **`SIMULATED`** right next to verified real Zcash Testnet `txid`s.
 6. **Multilingual & Responsive UX + Adversarial Test Suite:**
    - Full UI localization in **Russian (`RU`), Kazakh (`KZ`), and English (`EN`)**, verified with Playwright screenshots (`npm run test:ui`) at `390px`, `768px`, and `1440px` across multiple refinement passes.
-   - **18 automated tests across 5 suites** (`npm test`) covering `ZIP-321` & `ZIP-316` cryptographic validation, RU/KZ/EN PII & BIP-39 scrubbing, replay (`duplicate txid:outputIndex`), amount tampering, underpayment + memo-stripped matching, multi-tx overpayment, height & equal-height block-hash reorg rollback, expired quotes + late-payment refund, zero-PII SQLite binary audit, anti-double-dip / 1-hop Outcome Refund Guarantee, blind voucher anti-DoS, and live-vs-simulated treasury isolation.
+   - **23 automated tests across 6 suites** (`npm test`) covering `ZIP-321` & `ZIP-316` cryptographic validation, RU/KZ/EN PII & BIP-39 scrubbing, replay (`duplicate txid:outputIndex`), amount tampering, underpayment + memo-stripped matching, multi-tx overpayment, height & equal-height block-hash reorg rollback, expired quotes + late-payment refund, zero-PII SQLite binary audit, anti-double-dip / 1-hop Outcome Refund Guarantee, blind voucher anti-DoS, and live-vs-simulated treasury isolation.
 
 ## 3. Architecture
 ```text

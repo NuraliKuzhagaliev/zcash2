@@ -11,7 +11,8 @@
 ---
 
 ## 1. Team
-- **Nurali Kuzhagaliev** (`@NuraliKuzhagaliev`) — Solo Builder: Product definition, threat model & architecture, Zcash Testnet watch-only integration, Overpay metered inference & unit-economics verification, automated adversarial testing, and demo *(built during Zcash Build Weekend with AI coding assistance; see Section 3 disclosure below)*.
+- **Name:** Nurali Kuzhagaliev (`@NuraliKuzhagaliev`)
+- **Role:** Solo builder. Product definition, threat model & architecture, Zcash Testnet watch-only integration, Overpay metered inference & unit-economics verification, automated adversarial testing, and demo *(built during Zcash Build Weekend with AI coding assistance; see Section 3 disclosure below)*.
 
 ---
 
@@ -42,7 +43,7 @@ Yes — tracked live to `$0.0001` precision from Overpay's `captured_cents` rece
 
 | Metric | Value (Verified against Overpay Live Rate Card) |
 |---|---|
-| **Single Case List Price** | **`$0.40`** (`~210 ₸` · scaled to `0.001 TAZ` on testnet so a `0.125 TAZ` faucet drip funds 125 runs) |
+| **Single Case List Price** | **`$0.40`** (`~185 ₸` · scaled down to `0.0001 TAZ` on testnet at about `$670 / ZEC`, so a small faucet drip funds many runs) |
 | **2-Pass Overpay Token Cost** (`gpt-5-mini` Drafter + `claude-haiku-4.5` Auditor, ~3.2k in + ~1.45k out tokens incl. Overpay 20% markup) | **`$0.0037 – $0.0068`** (`0.37¢ – 0.68¢`) |
 | **Net Revenue after 20% Auto-Refund Reserve** | `$0.40 × 80% = $0.3200` kept revenue vs `~$0.0064` total AI cost (including sunk AI cost on refunded cases!) |
 | **Net Profit & Gross Margin** | **`+$0.3136 / case` (~98.0% gross margin · ~50× AI cost coverage)** |
@@ -80,8 +81,8 @@ Yes — tracked live to `$0.0001` precision from Overpay's `captured_cents` rece
 
 ### What Was Built During the Weekend vs. Prior Work & AI Disclosure
 - **Built before the event:** Nothing (`0` lines of prior project code). Everything in this repository was designed, implemented, and tested from scratch during **Zcash Build Weekend (December 19–20, 2026)**.
-- **Reused open-source packages:** `@zcashlabs/zcash.js@2.0.1` (MIT), `@scure/bip39` (MIT), `qrcode` (MIT), plus Node.js 22 built-ins (`node:http`, `node:sqlite`, `node:crypto`, `node:test`, `node:module`). For zero-coin judge verification, `npm run test:live` scans a public read-only Zcash Testnet audit `UFVK` fixture published under the MIT License by `gennadiy0041/zcash-build-weekend-kz` (attributed in `src/cli/verify-testnet.ts`), proving live compact-block scanning and NU8 Ironwood trial decryption against `https://testnet.zec.rocks:443`. The `lightwalletd v0.7.0 -> v0.6.0` `GetLightdInfo` handshake compatibility approach for `zcash.js@2.0.1` was also informed by that MIT-licensed ecosystem reference and implemented in `src/zcash/transport.ts`.
-- **AI Assistance Disclosure:** Substantial code, tests, localization (`RU / KZ / EN`), and documentation were drafted with AI coding assistance (Google Antigravity) under the participant's architecture, security constraints, and verification. Every component is understood, tested, and verified locally.
+- **Reused open-source packages:** `@zcashlabs/zcash.js@2.0.1` (MIT), `@scure/bip39` (MIT), `qrcode` (MIT), the Geologica and JetBrains Mono fonts (OFL 1.1, licenses in `public/fonts/`), plus Node.js 22 built-ins (`node:http`, `node:sqlite`, `node:crypto`, `node:test`, `node:module`). For zero-coin judge verification, `npm run test:live` scans a public read-only Zcash Testnet audit `UFVK` fixture published under the MIT License by `gennadiy0041/zcash-build-weekend-kz` (attributed in `src/cli/verify-testnet.ts`), proving live compact-block scanning and NU8 Ironwood trial decryption against `https://testnet.zec.rocks:443`. The `lightwalletd v0.7.0 -> v0.6.0` `GetLightdInfo` handshake compatibility approach for `zcash.js@2.0.1` was also informed by that MIT-licensed ecosystem reference and implemented in `src/zcash/transport.ts`.
+- **AI Assistance Disclosure:** Substantial code, tests, localization (`RU / KZ / EN`), and documentation were drafted with AI coding assistance (Google Antigravity and Claude Code; the latter also for the UI redesign, hosting setup and demo video) under the participant's architecture, security constraints, and verification. Every component is understood, tested, and verified locally.
 
 ---
 
@@ -170,8 +171,8 @@ Live Judge Mode demo: https://overrule-theta.vercel.app
 
 - **Expected results:**
   - `npm run typecheck` exits `0` with no errors.
-  - `npm test` runs **5 suites / 18 tests (`pass 18, fail 0`)** verifying: `ZIP-321` bigint precision & 512-byte/`qchar` bounds, cryptographic `ZIP-316` Bech32m/F4Jumble validation, multi-recipient/transparent-memo rejection, RU/KZ/EN PII Vault redaction (including E.164 phones, Mod-97 IBANs, hyphenated IINs) & local re-hydration, server key + 2048-word BIP-39 mnemonic scrubbing, **replay attack rejection**, **amount tampering defense**, **underpayment partial QR re-quoting + memo-stripped matching + zero-due paid URI**, **multi-tx overpayment ticket refresh & concurrency locks**, **0-conf `seen_unconfirmed` + equal-height block-hash reorg rollback & Aid Voucher revocation**, **expired quote + 100% late-payment refund**, **Zero-PII SQLite binary file audit**, **Overpay automatic model fallback**, **anti-double-dip / 1-hop Outcome Refund Guarantee**, **zero zombie orders + HTTP 429 voucher rate limiting**, and **live-vs-simulated treasury P&L isolation**.
-  - `npm run test:ui` verifies zero horizontal overflow (`scrollWidth <= innerWidth`) and zero runtime errors across `390×844`, `768×1024`, and `1440×920`.
+  - `npm test` runs **6 suites / 23 tests (`pass 23, fail 0`)** verifying: `ZIP-321` bigint precision & 512-byte/`qchar` bounds, cryptographic `ZIP-316` Bech32m/F4Jumble validation, multi-recipient/transparent-memo rejection, RU/KZ/EN PII Vault redaction (including E.164 phones, Mod-97 IBANs, hyphenated IINs) & local re-hydration, server key + 2048-word BIP-39 mnemonic scrubbing, **replay attack rejection**, **amount tampering defense**, **underpayment partial QR re-quoting + memo-stripped matching + zero-due paid URI**, **multi-tx overpayment ticket refresh & concurrency locks**, **0-conf `seen_unconfirmed` + equal-height block-hash reorg rollback & Aid Voucher revocation**, **expired quote + 100% late-payment refund**, **Zero-PII SQLite binary file audit**, **Overpay automatic model fallback**, **anti-double-dip / 1-hop Outcome Refund Guarantee**, **zero zombie orders + HTTP 429 voucher rate limiting**, **live-vs-simulated treasury P&L isolation**, and the **CoinGecko → Kraken → configured ZEC price fallback**.
+  - `npm run test:ui` verifies zero horizontal overflow (`scrollWidth <= innerWidth`) and zero runtime errors across `390×844`, `768×1024`, and `1440×920`, then runs 6 browser regression cases (identity stays bound to its order, per-order vouchers, locked controls while a case runs, retry after a failed run).
   - `npm run test:live` connects to `https://testnet.zec.rocks:443`, verifies the NU8 checkpoint, validates derived `ZIP-316` addresses, trial-decrypts **6 real mined Ironwood shielded outputs** (including `b6c7cab77db31bfaf4dde3c1c39fbcfb10613394388d54dc16bdcc51c3f33c88` at block `4,762,673`), and prints `LIVE ZCASH TESTNET VERIFICATION PASSED` (`Order Status: PAID`).
 
 ---
@@ -179,6 +180,7 @@ Live Judge Mode demo: https://overrule-theta.vercel.app
 ## 7. Project Limitations
 
 - **Incomplete features:**
+  - **The hosted demo and the demo video simulate payment and AI inference:** both are labeled `SIMULATED` on screen. Live payments need your own `MERCHANT_UFVK`, live inference needs your own `OVERPAY_TOKEN`. Without `MERCHANT_UFVK`, QR addresses are derived from the public third-party testnet audit key described in Section 3, so do not send funds to them.
   - **Testnet only (`TAZ`):** Built on experimental `@zcashlabs/zcash.js@2.0.1` against Zcash NU8 Testnet. Because Overpay Core credit reloads require **mainnet** ZEC (`u1...` `allowance_address`), `npm run settle` computes and audits the live-only treasury reload slice rather than broadcasting mainnet ZEC from a testnet demo.
   - **Offline refund settlement execution:** By design, the HTTP server holds only a watch-only `UFVK` and cannot auto-broadcast Zcash refunds itself; instant refunds on orders without a refund address are delivered via single-hop blind replacement vouchers, while on-chain ZEC refunds are queued as HMAC-signed `ZIP-321` tickets for the isolated operator signer (`npm run settle`).
   - **Text input only:** Users paste text notices/bills directly (OCR for photographed paper receipts is not included in this weekend MVP).
