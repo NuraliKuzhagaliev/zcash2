@@ -1,12 +1,45 @@
 import type { ExchangeRates } from './billing.ts';
 
+type LiveZecSource = Exclude<ExchangeRates['source'], 'fallback_configured'>;
+
+/** Public, keyless ZEC/USD sources in order of preference. Shared hosting IPs are often rate-limited by the first one. */
+const ZEC_USD_SOURCES: readonly { source: LiveZecSource; url: string; parse: (json: unknown) => number }[] = [
+  {
+    source: 'coingecko_live',
+    url: 'https://api.coingecko.com/api/v3/simple/price?ids=zcash&vs_currencies=usd',
+    parse: (json) => Number((json as { zcash?: { usd?: number } }).zcash?.usd),
+  },
+  {
+    source: 'kraken_live',
+    url: 'https://api.kraken.com/0/public/Ticker?pair=ZECUSD',
+    parse: (json) => {
+      const pairs = (json as { result?: Record<string, { c?: string[] }> }).result ?? {};
+      return Number(Object.values(pairs)[0]?.c?.[0]);
+    },
+  },
+];
+
+async function fetchLiveZecUsd(): Promise<{ source: LiveZecSource; zecUsd: number } | null> {
+  for (const { source, url, parse } of ZEC_USD_SOURCES) {
+    try {
+      const res = await fetch(url, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(3_500) });
+      if (!res.ok) continue;
+      const zecUsd = parse(await res.json());
+      if (Number.isFinite(zecUsd) && zecUsd > 0) return { source, zecUsd };
+    } catch {
+      // Offline, timed out or malformed: try the next source
+    }
+  }
+  return null;
+}
+
 export class RateService {
   readonly #fallbackZecUsd: number;
   readonly #fallbackUsdKzt: number;
   #cached: { rates: ExchangeRates; expiresAt: number } | null = null;
 
-  constructor(fallbackZecUsd = 40.0, fallbackUsdKzt = 525.0) {
-    this.#fallbackZecUsd = fallbackZecUsd > 0 ? fallbackZecUsd : 40.0;
+  constructor(fallbackZecUsd = 650.0, fallbackUsdKzt = 525.0) {
+    this.#fallbackZecUsd = fallbackZecUsd > 0 ? fallbackZecUsd : 650.0;
     this.#fallbackUsdKzt = fallbackUsdKzt > 0 ? fallbackUsdKzt : 525.0;
   }
 
@@ -15,25 +48,9 @@ export class RateService {
       return this.#cached.rates;
     }
 
-    let zecUsd = this.#fallbackZecUsd;
+    const live = await fetchLiveZecUsd();
+    const zecUsd = live?.zecUsd ?? this.#fallbackZecUsd;
     let usdKzt = this.#fallbackUsdKzt;
-    let liveOk = false;
-
-    try {
-      const cgRes = await fetch(
-        'https://api.coingecko.com/api/v3/simple/price?ids=zcash&vs_currencies=usd',
-        { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(3_500) },
-      );
-      if (cgRes.ok) {
-        const cgJson = (await cgRes.json()) as { zcash?: { usd?: number } };
-        if (cgJson.zcash?.usd && cgJson.zcash.usd > 0) {
-          zecUsd = Number(cgJson.zcash.usd);
-          liveOk = true;
-        }
-      }
-    } catch {
-      // Offline or rate-limited; fallback used cleanly
-    }
 
     try {
       const fxRes = await fetch('https://open.er-api.com/v6/latest/USD', {
@@ -54,7 +71,7 @@ export class RateService {
       zecUsd: Number(zecUsd.toFixed(2)),
       usdKzt: Number(usdKzt.toFixed(2)),
       zecKzt: Math.round(zecUsd * usdKzt),
-      source: liveOk ? 'coingecko_live' : 'fallback_configured',
+      source: live?.source ?? 'fallback_configured',
       fetchedAt: new Date().toISOString(),
     };
 

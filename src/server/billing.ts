@@ -11,7 +11,7 @@ export interface ExchangeRates {
   zecUsd: number;
   usdKzt: number;
   zecKzt: number;
-  source: 'coingecko_live' | 'fallback_configured';
+  source: 'coingecko_live' | 'kraken_live' | 'fallback_configured';
   fetchedAt: string;
 }
 

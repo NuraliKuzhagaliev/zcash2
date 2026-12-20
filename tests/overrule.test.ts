@@ -982,3 +982,39 @@ describe('5. Blind Group Aid Vouchers, Anti-DoS & Live-vs-Simulated Treasury P&L
     store.close();
   });
 });
+
+describe('RateService ZEC/USD sources', () => {
+  const ratesWith = async (reply: (host: string) => Response) => {
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request) => reply(new URL(String(input)).host)) as typeof fetch;
+    try {
+      return await new RateService(650, 525).getRates();
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  };
+  const kraken = () => Response.json({ error: [], result: { XZECZUSD: { c: ['668.79000', '1.49'] } } });
+  const limited = () => new Response('rate limited', { status: 429 });
+
+  it('uses Kraken when CoinGecko rate-limits the server', async () => {
+    const r = await ratesWith((host) => (host === 'api.kraken.com' ? kraken() : limited()));
+    assert.equal(r.zecUsd, 668.79);
+    assert.equal(r.source, 'kraken_live');
+  });
+
+  it('prefers CoinGecko when it answers', async () => {
+    const r = await ratesWith((host) =>
+      host === 'api.coingecko.com' ? Response.json({ zcash: { usd: 671.75 } }) : kraken(),
+    );
+    assert.equal(r.zecUsd, 671.75);
+    assert.equal(r.source, 'coingecko_live');
+  });
+
+  it('labels the configured rate when every source fails or returns garbage', async () => {
+    const r = await ratesWith((host) =>
+      host === 'api.kraken.com' ? Response.json({ error: ['EQuery:Unknown asset pair'] }) : limited(),
+    );
+    assert.equal(r.zecUsd, 650);
+    assert.equal(r.source, 'fallback_configured');
+  });
+});

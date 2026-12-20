@@ -69,7 +69,7 @@ async function main(): Promise<void> {
     }
 
     const telemetry = await overpay.getAccountTelemetry();
-    const zecUsd = Number(process.env.FALLBACK_ZEC_USD || fileEnv.FALLBACK_ZEC_USD || 40);
+    const zecUsd = Number(process.env.FALLBACK_ZEC_USD || fileEnv.FALLBACK_ZEC_USD || 650);
 
     // Self-funding treasury math: strictly computed ONLY from LIVE non-simulated Zcash revenue (`liveNetMarginCents` & `liveKeptZatoshis`).
     // Judge Mode simulated orders NEVER inflate treasury reload sweeps!

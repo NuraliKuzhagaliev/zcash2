@@ -83,7 +83,7 @@ async function main(): Promise<void> {
   });
 
   const rates = new RateService(
-    Number(process.env.FALLBACK_ZEC_USD || 40),
+    Number(process.env.FALLBACK_ZEC_USD || 650),
     Number(process.env.FALLBACK_USD_KZT || 525),
   );
 
