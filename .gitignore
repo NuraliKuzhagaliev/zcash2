@@ -1,0 +1,12 @@
+node_modules/
+.data/
+.wallets/
+.env
+.env.local
+dist/
+*.sqlite
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+*.log
+screenshots-tmp/

@@ -1,0 +1,456 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Overrule — Shielded Zcash & Overpay AI Remedy Desk</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Live Mode & Simulation Transparency Strip -->
+  <div class="status-strip" role="region" aria-label="Network and integration status">
+    <div class="status-strip-inner">
+      <div class="status-badges" id="top-status-badges">
+        <span class="pill gold">Zcash Testnet (TAZ)</span>
+        <span class="pill" id="badge-zcash-mode">Watch-Only UFVK</span>
+        <span class="pill" id="badge-overpay-mode">Overpay AI</span>
+      </div>
+      <div id="top-rate-summary" style="font-family: var(--font-mono); font-size: 0.76rem; color: var(--text-muted);">
+        Loading ZEC / KZT / Overpay rates…
+      </div>
+    </div>
+  </div>
+
+  <div class="wrap">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">⛨</div>
+        <div>
+          <p class="brand-title">Overrule</p>
+          <p class="brand-sub" data-i18n="brandTagline">Приватный ИИ-защитник для чувствительных споров</p>
+        </div>
+      </div>
+
+      <div class="topbar-controls">
+        <nav class="tabs" role="tablist" aria-label="Workspace sections">
+          <button type="button" class="tab-btn active" data-tab="desk" role="tab" aria-selected="true" data-i18n="navDesk">1. Разбор и защита</button>
+          <button type="button" class="tab-btn" data-tab="aid" role="tab" aria-selected="false" data-i18n="navAid">2. Групповые ваучеры</button>
+          <button type="button" class="tab-btn" data-tab="econ" role="tab" aria-selected="false" data-i18n="navEcon">3. Экономика Overpay</button>
+        </nav>
+
+        <div class="lang-switch" role="group" aria-label="Interface language">
+          <button type="button" class="lang-btn active" data-lang="ru">RU</button>
+          <button type="button" class="lang-btn" data-lang="kz">KZ</button>
+          <button type="button" class="lang-btn" data-lang="en">EN</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Prominent Judge Simulation Notice + Verified Real Testnet TxIDs right beside it -->
+    <section class="judge-callout" id="judge-callout">
+      <div>
+        <span class="pill simulated" style="margin-right: 8px;">SIMULATED (JUDGE MODE ENABLED)</span>
+        <span id="judge-callout-text" data-i18n="judgeCalloutText">
+          Без кошелька и монет можно нажать SIMULATED оплату; рядом — настоящие проверенные транзакции Zcash Testnet (npm run test:live):
+        </span>
+      </div>
+      <div class="judge-callout-links" id="verified-tx-strip"></div>
+    </section>
+
+    <div id="global-error" class="alert-banner error hidden" role="alert"></div>
+
+    <!-- ==================== TAB 1: DISPUTE & REMEDY DESK ==================== -->
+    <main id="tab-desk">
+      <section class="hero">
+        <h1 data-i18n="heroTitle">Оспорьте несправедливый счёт, долг МФО или удержание — не раскрывая ФИО и ИИН облаку ИИ</h1>
+        <p data-i18n="heroSubtitle"></p>
+        <div class="hero-pills">
+          <span class="pill live" data-i18n="whyZcashPill1"></span>
+          <span class="pill gold" data-i18n="whyZcashPill2"></span>
+          <span class="pill live" data-i18n="whyZcashPill3"></span>
+        </div>
+      </section>
+
+      <!-- 4 Instant Test Scenarios -->
+      <section class="presets-box" aria-label="Sample scenarios">
+        <div class="presets-header">
+          <span class="presets-label" data-i18n="presetsLabel"></span>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-clear-doc" data-i18n="clearBtn">Очистить поле</button>
+        </div>
+        <div class="presets-grid" id="presets-grid"></div>
+      </section>
+
+      <!-- Split-Screen: Local Raw Editor vs Live Privacy X-Ray -->
+      <section class="split-grid">
+        <!-- Left: Browser-Local Raw Document -->
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title" data-i18n="editorTitle">Исходный документ</h2>
+            <span class="pill gold">Browser RAM Only</span>
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="case-category" data-i18n="categoryLabel">Категория спора</label>
+            <select id="case-category" class="select">
+              <option value="mfo_debt" data-i18n="cat_mfo_debt">Долги, пени МФО и аресты ЧСИ</option>
+              <option value="medical_bill" data-i18n="cat_medical_bill">Медицинские счета и навязанные услуги</option>
+              <option value="workplace_penalty" data-i18n="cat_workplace_penalty">Незаконные штрафы и удержания зарплаты</option>
+              <option value="family_exit" data-i18n="cat_family_exit">Семейно-финансовый контроль и защита активов</option>
+            </select>
+          </div>
+
+          <div class="field-group">
+            <textarea id="raw-doc-input" class="textarea" aria-label="Source document text" data-i18n-placeholder="editorPlaceholder"></textarea>
+          </div>
+
+          <div class="field-group" style="margin-bottom: 0;">
+            <label class="field-label" for="custom-mask-input" data-i18n="customMaskLabel"></label>
+            <input id="custom-mask-input" type="text" class="input" data-i18n-placeholder="customMaskPlaceholder" />
+          </div>
+        </div>
+
+        <!-- Right: Live Privacy X-Ray -->
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title" data-i18n="xrayTitle">Privacy X-Ray</h2>
+            <span class="pill live" data-i18n="xrayZeroBadge">0 PII leaves device</span>
+          </div>
+
+          <div id="xray-output" class="xray-box" aria-live="polite"></div>
+
+          <div class="xray-stats">
+            <div>
+              <span style="color: var(--text-muted);" data-i18n="xrayLockedCount">Заперто в RAM:</span>
+              <strong id="xray-count-num" style="color: var(--zec-gold-text); font-family: var(--font-mono); margin-left: 4px;">0</strong>
+              <span id="xray-category-pills" style="margin-left: 6px;"></span>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-toggle-vault" data-i18n="vaultToggleBtn"></button>
+          </div>
+
+          <div id="vault-drawer" class="vault-drawer hidden">
+            <table class="vault-table">
+              <thead>
+                <tr>
+                  <th>Token</th>
+                  <th>Type</th>
+                  <th>Local Value (Browser RAM)</th>
+                </tr>
+              </thead>
+              <tbody id="vault-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- Payment / Voucher Initiation Card -->
+      <section class="card" style="margin-bottom: 20px;">
+        <div class="card-head">
+          <h2 class="card-title" data-i18n="payModeTitle">Способ анонимной оплаты</h2>
+          <div id="single-price-badge" class="pill gold">—</div>
+        </div>
+
+        <div class="pay-mode-tabs">
+          <button type="button" class="btn btn-secondary btn-sm active" id="mode-btn-zec" data-i18n="payTabZec"></button>
+          <button type="button" class="btn btn-secondary btn-sm" id="mode-btn-voucher" data-i18n="payTabVoucher"></button>
+        </div>
+
+        <!-- ZEC Mode Form -->
+        <div id="form-pay-zec">
+          <div class="field-group">
+            <label class="field-label" for="refund-zec-addr" data-i18n="refundAddrLabel"></label>
+            <input id="refund-zec-addr" type="text" class="input" data-i18n-placeholder="refundAddrPlaceholder" />
+          </div>
+          <button type="button" class="btn btn-primary" id="btn-create-invoice" data-i18n="createInvoiceBtn"></button>
+        </div>
+
+        <!-- Voucher Mode Form -->
+        <div id="form-pay-voucher" class="hidden">
+          <div class="field-group">
+            <label class="field-label" for="voucher-code-input" data-i18n="voucherInputLabel"></label>
+            <input id="voucher-code-input" type="text" class="input" style="font-family: var(--font-mono);" data-i18n-placeholder="voucherInputPlaceholder" />
+          </div>
+          <button type="button" class="btn btn-emerald" id="btn-redeem-voucher" data-i18n="redeemVoucherBtn"></button>
+        </div>
+
+        <div id="order-form-error" class="alert-banner error hidden" role="alert"></div>
+      </section>
+
+      <!-- Active Zcash Checkout & QR Card -->
+      <section id="active-checkout-card" class="card hidden" style="margin-bottom: 20px;">
+        <div class="card-head">
+          <h2 class="card-title" data-i18n="checkoutTitle">Счёт на оплату в экранированном Zcash</h2>
+          <div style="display: flex; flex-wrap: wrap; gap: 8px;" id="checkout-status-pills"></div>
+        </div>
+
+        <div class="checkout-grid" id="checkout-body-grid">
+          <div>
+            <div class="qr-frame" id="checkout-qr-box" aria-label="ZIP-321 QR code"></div>
+          </div>
+
+          <div style="min-width: 0;">
+            <div class="price-callout">
+              <span class="price-zec" id="checkout-due-zec">0.001 TAZ</span>
+              <span class="price-fiat" id="checkout-fiat-eq"></span>
+            </div>
+
+            <div id="checkout-partial-alert" class="alert-banner warn hidden"></div>
+
+            <div class="field-label">Unique Diversified Shielded Address (UFVK Watch-Only · Ironwood/Orchard):</div>
+            <div class="mono-box" id="checkout-address"></div>
+
+            <div class="field-label">Encrypted ZIP-302 Memo & ZIP-321 Payment URI:</div>
+            <div class="mono-box" id="checkout-uri"></div>
+
+            <div class="action-row">
+              <a id="btn-open-wallet" class="btn btn-primary" href="#" data-i18n="openWalletBtn">Открыть в кошельке</a>
+              <button type="button" class="btn btn-secondary" id="btn-copy-uri" data-i18n="copyUriBtn">Скопировать URI</button>
+              <button type="button" class="btn btn-secondary" id="btn-poll-now" data-i18n="checkChainBtn">Проверить блокчейн</button>
+              <button type="button" class="btn btn-simulated" id="btn-simulate-pay" data-i18n="simulatePayBtn">SIMULATE PAYMENT</button>
+            </div>
+
+            <div class="action-row" id="execute-row" style="margin-top: 14px;">
+              <button type="button" class="btn btn-emerald" id="btn-execute-ai" data-i18n="runAnalysisBtn"></button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2-Pass AI Loading State -->
+      <section id="analysis-loading-card" class="card loading-card hidden" aria-live="polite">
+        <div class="spinner"></div>
+        <p id="analysis-loading-step" style="font-weight: 700; margin: 0 0 6px;"></p>
+        <p style="font-size: 0.82rem; color: var(--text-muted); margin: 0;">
+          Overpay Metered Inference (`/api/v1/spend_authorizations` + `/api/v1/orders`) · Zero PII transmitted
+        </p>
+      </section>
+
+      <!-- Outcome Report OR Automatic Outcome Refund Card -->
+      <section id="result-section" class="card hidden">
+        <div class="card-head">
+          <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
+            <span class="pill" id="result-verdict-badge"></span>
+            <span class="pill simulated hidden" id="result-sim-inference-badge">SIMULATED INFERENCE (NO OVERPAY_TOKEN)</span>
+            <span class="pill simulated hidden" id="result-sim-payment-badge">SIMULATED PAYMENT (JUDGE MODE)</span>
+          </div>
+          <div id="result-cost-receipt" style="font-family: var(--font-mono); font-size: 0.78rem; color: var(--text-muted);"></div>
+        </div>
+
+        <p id="result-summary" style="font-size: 0.95rem; margin: 0 0 14px;"></p>
+        <div id="result-auditor-note" class="alert-banner ok" style="margin-bottom: 16px;"></div>
+
+        <!-- Branch A: Actionable Findings & Re-Hydrated Document -->
+        <div id="branch-actionable">
+          <h3 style="font-size: 0.92rem; margin: 0 0 10px;" data-i18n="findingsHeading"></h3>
+          <div id="findings-list" style="margin-bottom: 18px;"></div>
+
+          <h3 style="font-size: 0.92rem; margin: 0 0 8px;" data-i18n="stepsHeading"></h3>
+          <ol id="steps-list" style="margin: 0 0 18px; padding-left: 20px; font-size: 0.88rem;"></ol>
+
+          <div class="card-head" style="margin-top: 12px;">
+            <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+              <button type="button" class="btn btn-primary btn-sm" id="btn-view-hydrated" data-i18n="toggleHydrated"></button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-view-raw-ai" data-i18n="toggleRawAi"></button>
+            </div>
+            <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-doc" data-i18n="copyDocBtn"></button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-download-doc" data-i18n="downloadDocBtn"></button>
+            </div>
+          </div>
+          <div id="remedy-doc-box" class="doc-preview"></div>
+        </div>
+
+        <!-- Branch B: Zero Findings -> Automatic Outcome Refund & Instant Replacement Voucher -->
+        <div id="branch-refunded" class="hidden">
+          <div class="alert-banner warn">
+            <strong data-i18n="refundCardTitle"></strong>
+            <p style="margin: 6px 0 0;" data-i18n="refundCardDesc"></p>
+          </div>
+
+          <div class="split-grid" style="margin-top: 12px; margin-bottom: 0;">
+            <div class="card" style="background: var(--bg-input);">
+              <div class="field-label">Instant Unlocked Replacement Bearer Voucher (Browser Secret):</div>
+              <div class="mono-box" id="refund-replacement-voucher" style="font-size: 0.95rem; color: var(--zec-gold-text); font-weight: 700;"></div>
+              <button type="button" class="btn btn-emerald btn-sm" id="btn-use-replacement" data-i18n="useReplacementBtn"></button>
+            </div>
+
+            <div class="card" style="background: var(--bg-input);">
+              <div class="field-label">HMAC-SHA256 Signed Zcash Refund Ticket (Offline Settlement Queue):</div>
+              <div class="mono-box" id="refund-ticket-box"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- ==================== TAB 2: GROUP AID VOUCHERS ==================== -->
+    <section id="tab-aid" class="hidden">
+      <div class="hero">
+        <h1 data-i18n="aidTitle"></h1>
+        <p data-i18n="aidSubtitle"></p>
+      </div>
+
+      <div class="split-grid">
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title" data-i18n="aidSecretsTitle"></h2>
+            <span class="pill gold">Web Crypto · Browser Only</span>
+          </div>
+          <div id="aid-secrets-list"></div>
+          <div class="action-row">
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-aid-regen" data-i18n="aidRegenBtn"></button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title" data-i18n="aidHashesTitle"></h2>
+            <span class="pill live">SHA-256 Commitments</span>
+          </div>
+          <div id="aid-hashes-list"></div>
+          <div style="margin-top: 14px;">
+            <button type="button" class="btn btn-primary" id="btn-aid-mint" data-i18n="aidMintBtn"></button>
+          </div>
+        </div>
+      </div>
+
+      <div id="aid-checkout-box" class="card hidden">
+        <div class="card-head">
+          <h3 class="card-title" data-i18n="aidInvoiceTitle">3-Voucher Group Aid Pack Invoice</h3>
+          <span class="pill" id="aid-order-status-pill">awaiting_payment</span>
+        </div>
+        <div class="checkout-grid" id="checkout-body-grid">
+          <div class="qr-frame" id="aid-qr-box"></div>
+          <div style="min-width: 0;">
+            <div class="price-callout">
+              <span class="price-zec" id="aid-price-zec"></span>
+              <span class="price-fiat" id="aid-price-fiat"></span>
+            </div>
+            <div class="mono-box" id="aid-uri-box"></div>
+            <div class="action-row">
+              <button type="button" class="btn btn-simulated" id="btn-aid-simulate" data-i18n="simulatePayBtn"></button>
+              <button type="button" class="btn btn-emerald hidden" id="btn-aid-send-desk" data-i18n="aidSendToDeskBtn"></button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: OVERPAY UNIT ECONOMICS & TREASURY ==================== -->
+    <section id="tab-econ" class="hidden">
+      <div class="hero">
+        <h1 data-i18n="econTitle"></h1>
+        <p data-i18n="econSubtitle"></p>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label" data-i18n="kpiRevenue"></div>
+          <div class="kpi-val" id="kpi-revenue">$0.00</div>
+          <div class="kpi-note" id="kpi-revenue-sub"></div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label" data-i18n="kpiAiCost"></div>
+          <div class="kpi-val" id="kpi-aicost">$0.0000</div>
+          <div class="kpi-note" id="kpi-aicost-sub"></div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label" data-i18n="kpiNetMargin"></div>
+          <div class="kpi-val" id="kpi-margin" style="color: #6ee7b7;">$0.0000</div>
+          <div class="kpi-note" id="kpi-margin-sub"></div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label" data-i18n="kpiCoverage"></div>
+          <div class="kpi-val" id="kpi-coverage" style="color: var(--zec-gold-text);">—</div>
+          <div class="kpi-note" id="kpi-allowance-sub"></div>
+        </div>
+      </div>
+
+      <!-- Interactive Break-Even Stress Simulator -->
+      <div class="card" style="margin-bottom: 18px;">
+        <div class="card-head">
+          <h2 class="card-title" data-i18n="simTitle"></h2>
+          <span class="pill gold" id="sim-ratecard-source">Overpay Rate Card</span>
+        </div>
+
+        <div class="split-grid" style="margin-bottom: 0;">
+          <div>
+            <div class="field-group">
+              <label class="field-label" for="sim-refund-slider">
+                <span data-i18n="simRefundLabel"></span>
+                <strong id="sim-refund-val" style="font-family: var(--font-mono); color: var(--zec-gold-text);">20%</strong>
+              </label>
+              <input id="sim-refund-slider" type="range" min="0" max="95" value="20" style="width: 100%;" />
+            </div>
+
+            <div class="field-group">
+              <label class="field-label" for="sim-price-slider">
+                <span data-i18n="simPriceLabel"></span>
+                <strong id="sim-price-val" style="font-family: var(--font-mono); color: var(--zec-gold-text);">$0.40</strong>
+              </label>
+              <input id="sim-price-slider" type="range" min="10" max="200" step="5" value="40" style="width: 100%;" />
+            </div>
+
+            <div class="field-group" style="margin-bottom: 0;">
+              <label class="field-label" for="sim-model-select" data-i18n="simModelLabel"></label>
+              <select id="sim-model-select" class="select"></select>
+            </div>
+          </div>
+
+          <div class="card" style="background: var(--bg-input);" id="sim-output-card"></div>
+        </div>
+      </div>
+
+      <!-- SQLite Audit Ledger -->
+      <div class="card" style="margin-bottom: 18px;">
+        <div class="card-head">
+          <h2 class="card-title" data-i18n="ledgerTitle"></h2>
+          <span class="pill live">Zero Prompt / PII Persistence</span>
+        </div>
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Order ID</th>
+                <th>Category</th>
+                <th>Status</th>
+                <th>Payment Mode</th>
+                <th>Inference Mode</th>
+                <th>Price</th>
+                <th>Overpay Cost</th>
+                <th>Net Margin</th>
+                <th>PII Locked</th>
+              </tr>
+            </thead>
+            <tbody id="econ-ledger-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Verified Real Testnet Transactions Table -->
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title" data-i18n="testnetProofsTitle"></h2>
+          <span class="pill gold">Reproduce: npm run test:live</span>
+        </div>
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Real Testnet TxID</th>
+                <th>Block Height</th>
+                <th>Shielded Pool</th>
+                <th>Amount</th>
+                <th>Verification Note</th>
+              </tr>
+            </thead>
+            <tbody id="testnet-proofs-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

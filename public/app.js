@@ -1,0 +1,877 @@
+import { redactIntoVault, rehydrateWithVault } from '/vendor/pii-vault.js';
+import { I18N } from '/i18n.js';
+
+const state = {
+  lang: 'ru',
+  activeTab: 'desk',
+  bootstrap: null,
+  selectedPresetId: null,
+  vaultEntries: [],
+  redactedText: '',
+  showVaultTable: false,
+  payMode: 'zec',
+  activeOrder: null,
+  activeReport: null,
+  viewHydratedDoc: true,
+  pendingReplacementSecret: null,
+  aidCandidates: [],
+  activeAidOrder: null,
+  pollTimer: null,
+};
+
+const $ = (id) => document.getElementById(id);
+
+function t(key) {
+  return I18N[state.lang]?.[key] ?? I18N.en[key] ?? key;
+}
+
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+async function sha256HexBrowser(text) {
+  const bytes = new TextEncoder().encode(text);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function generateBearerCode(prefix = 'OVR') {
+  const rand = new Uint8Array(16);
+  crypto.getRandomValues(rand);
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let chars = '';
+  for (const byte of rand) {
+    chars += alphabet[byte % alphabet.length];
+  }
+  return `${prefix}-${chars.slice(0, 4)}-${chars.slice(4, 8)}-${chars.slice(8, 12)}-${chars.slice(12, 16)}`;
+}
+
+function applyTranslations() {
+  document.documentElement.lang = state.lang === 'kz' ? 'kk' : state.lang;
+  document.querySelectorAll('[data-i18n]').forEach((el) => {
+    const key = el.getAttribute('data-i18n');
+    if (key) el.textContent = t(key);
+  });
+  document.querySelectorAll('[data-i18n-placeholder]').forEach((el) => {
+    const key = el.getAttribute('data-i18n-placeholder');
+    if (key) el.setAttribute('placeholder', t(key));
+  });
+  document.querySelectorAll('.lang-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.getAttribute('data-lang') === state.lang);
+  });
+  renderPresets();
+  updatePrivacyXray();
+  updateBreakEvenSimulator();
+}
+
+function switchTab(tabName) {
+  state.activeTab = tabName;
+  for (const name of ['desk', 'aid', 'econ']) {
+    $(`tab-${name}`).classList.toggle('hidden', name !== tabName);
+  }
+  document.querySelectorAll('.tab-btn').forEach((btn) => {
+    const active = btn.getAttribute('data-tab') === tabName;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', String(active));
+  });
+  if (tabName === 'econ') {
+    void refreshEconomics();
+  }
+}
+
+function renderTopStatus() {
+  const b = state.bootstrap;
+  if (!b) return;
+
+  const zecBadge = $('badge-zcash-mode');
+  if (b.zcashLive) {
+    zecBadge.textContent = `Zcash Watch-Only LIVE (Tip #${b.chainTipHeight.toLocaleString()})`;
+    zecBadge.className = 'pill live';
+  } else {
+    zecBadge.textContent = 'Zcash Watch-Only (Offline Derivation)';
+    zecBadge.className = 'pill gold';
+  }
+
+  const ovpBadge = $('badge-overpay-mode');
+  if (b.overpayLive) {
+    ovpBadge.textContent = 'Overpay Inference API: LIVE';
+    ovpBadge.className = 'pill live';
+  } else {
+    ovpBadge.textContent = 'Overpay Inference: SIMULATED (No Key)';
+    ovpBadge.className = 'pill simulated';
+  }
+
+  $('top-rate-summary').textContent =
+    `1 ZEC ≈ $${b.rates.zecUsd} / ${b.rates.zecKzt.toLocaleString()} ₸ (${b.rates.source}) · Single Case: ${b.catalog.single_case.testnetZec} TAZ (${b.catalog.single_case.listKzt} ₸ list)`;
+
+  $('single-price-badge').textContent =
+    `${b.catalog.single_case.testnetZec} TAZ · List ${b.catalog.single_case.listUsd} (~${b.catalog.single_case.listKzt} ₸)`;
+
+  $('judge-callout').classList.toggle('hidden', !b.judgeMode && b.overpayLive);
+
+  // Render clickable real testnet txids beside simulated notice
+  const strip = $('verified-tx-strip');
+  strip.innerHTML = '';
+  for (const proof of b.verifiedTestnetProofs) {
+    const a = document.createElement('a');
+    a.className = 'tx-chip';
+    a.href = proof.explorerUrl;
+    a.target = '_blank';
+    a.rel = 'noopener';
+    a.title = `${proof.note} (Block ${proof.blockHeight})`;
+    a.textContent = `Real Testnet Tx ${proof.txid.slice(0, 10)}… ↗`;
+    strip.appendChild(a);
+  }
+
+  // Populate Overpay model dropdown in Economics simulator
+  const modelSelect = $('sim-model-select');
+  modelSelect.innerHTML = '';
+  for (const m of b.overpayRateCard.models) {
+    const opt = document.createElement('option');
+    opt.value = m.key;
+    opt.textContent = `${m.title} (${m.inputCentsPerMtok}¢ / ${m.outputCentsPerMtok}¢ per MTok)`;
+    modelSelect.appendChild(opt);
+  }
+  $('sim-ratecard-source').textContent =
+    b.overpayRateCard.source === 'overpay_live' ? 'Overpay Live Rate Card' : 'Overpay Snapshot Rate Card';
+
+  // Populate Verified Testnet Proofs Table
+  const ptbody = $('testnet-proofs-tbody');
+  ptbody.innerHTML = '';
+  for (const p of b.verifiedTestnetProofs) {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td style="font-family: var(--font-mono);"><a href="${escapeHtml(p.explorerUrl)}" target="_blank" rel="noopener">${escapeHtml(p.txid.slice(0, 18))}… ↗</a></td>
+      <td style="font-family: var(--font-mono);">${p.blockHeight.toLocaleString()}</td>
+      <td><span class="pill live">${escapeHtml(p.pool)}</span></td>
+      <td style="font-family: var(--font-mono);">${escapeHtml(p.amountTaz)} TAZ</td>
+      <td>${escapeHtml(p.note)}</td>
+    `;
+    ptbody.appendChild(tr);
+  }
+}
+
+function renderPresets() {
+  const grid = $('presets-grid');
+  if (!grid || !state.bootstrap) return;
+  grid.innerHTML = '';
+
+  for (const preset of state.bootstrap.presets) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className =
+      'preset-card' +
+      (preset.expectsRefundDemo ? ' refund-demo' : '') +
+      (state.selectedPresetId === preset.id ? ' active' : '');
+
+    const title = preset.title[state.lang] || preset.title.en;
+    const badge = preset.badge[state.lang] || preset.badge.en;
+
+    btn.innerHTML = `
+      <div class="preset-title">${escapeHtml(title)}</div>
+      <div class="preset-badge">${escapeHtml(badge)}</div>
+    `;
+    btn.addEventListener('click', () => loadPreset(preset));
+    grid.appendChild(btn);
+  }
+}
+
+function loadPreset(preset) {
+  state.selectedPresetId = preset.id;
+  $('case-category').value = preset.category;
+  $('raw-doc-input').value = preset.rawText[state.lang] || preset.rawText.en;
+  $('custom-mask-input').value = (preset.customTerms || []).join(', ');
+  renderPresets();
+  updatePrivacyXray();
+}
+
+function updatePrivacyXray() {
+  const raw = $('raw-doc-input').value;
+  const customRaw = $('custom-mask-input').value;
+  const customTerms = customRaw
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 2);
+
+  const xrayBox = $('xray-output');
+  if (!raw.trim()) {
+    state.redactedText = '';
+    state.vaultEntries = [];
+    xrayBox.innerHTML = `<div class="xray-empty">${escapeHtml(t('xrayEmptyHint'))}</div>`;
+    $('xray-count-num').textContent = '0';
+    $('xray-category-pills').innerHTML = '';
+    $('vault-tbody').innerHTML = '';
+    $('vault-drawer').classList.add('hidden');
+    $('btn-toggle-vault').disabled = true;
+    return;
+  }
+  $('btn-toggle-vault').disabled = false;
+  $('vault-drawer').classList.toggle('hidden', !state.showVaultTable);
+
+  const res = redactIntoVault(raw, customTerms);
+  state.redactedText = res.redactedText;
+  state.vaultEntries = res.entries;
+
+  // Highlight {{CATEGORY_N}} tokens visually inside X-Ray box
+  const highlighted = escapeHtml(res.redactedText).replace(
+    /\{\{([A-Z]+_\d+)\}\}/g,
+    '<span class="pii-token">{{$1}}</span>',
+  );
+  xrayBox.innerHTML = highlighted;
+  $('xray-count-num').textContent = String(res.totalRedacted);
+
+  const catSummary = Object.entries(res.countsByCategory)
+    .filter(([, cnt]) => cnt > 0)
+    .map(([cat, cnt]) => `<span class="pill gold" style="padding: 1px 7px;">${escapeHtml(cat)}: ${cnt}</span>`)
+    .join(' ');
+  $('xray-category-pills').innerHTML = catSummary;
+
+  const tbody = $('vault-tbody');
+  tbody.innerHTML = res.entries
+    .map(
+      (e) => `
+      <tr>
+        <td><span class="pii-token">${escapeHtml(e.token)}</span></td>
+        <td>${escapeHtml(e.category)}</td>
+        <td>${escapeHtml(e.original)}</td>
+      </tr>
+    `,
+    )
+    .join('');
+}
+
+function setPayMode(mode) {
+  state.payMode = mode;
+  $('mode-btn-zec').classList.toggle('active', mode === 'zec');
+  $('mode-btn-voucher').classList.toggle('active', mode === 'voucher');
+  $('form-pay-zec').classList.toggle('hidden', mode !== 'zec');
+  $('form-pay-voucher').classList.toggle('hidden', mode !== 'voucher');
+  $('order-form-error').classList.add('hidden');
+}
+
+function showOrderError(msg) {
+  const box = $('order-form-error');
+  box.textContent = msg;
+  box.classList.remove('hidden');
+}
+
+async function createSingleCaseZcashInvoice() {
+  $('order-form-error').classList.add('hidden');
+  updatePrivacyXray();
+  if (state.redactedText.trim().length < 20) {
+    showOrderError(t('errShortDoc'));
+    return;
+  }
+
+  // Generate a blind 128-bit replacement voucher secret in browser RAM in case Outcome Guarantee triggers a refund!
+  const replacementSecret = generateBearerCode('OVR');
+  const replacementHash = await sha256HexBrowser(replacementSecret);
+  state.pendingReplacementSecret = replacementSecret;
+
+  const btn = $('btn-create-invoice');
+  btn.disabled = true;
+  try {
+    const res = await fetch('/api/orders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        kind: 'single_case',
+        category: $('case-category').value,
+        language: state.lang,
+        redactedText: state.redactedText,
+        piiRedactedCount: state.vaultEntries.length,
+        refundShieldedAddress: $('refund-zec-addr').value.trim() || null,
+        refundVoucherHash: replacementHash,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      showOrderError(data.message || 'Could not create order');
+      return;
+    }
+    state.activeOrder = data.order;
+    state.activeReport = null;
+    $('result-section').classList.add('hidden');
+    renderActiveCheckout();
+    startOrderPolling();
+  } catch (err) {
+    showOrderError(err instanceof Error ? err.message : 'Network error');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function redeemAidVoucherAndRun() {
+  $('order-form-error').classList.add('hidden');
+  updatePrivacyXray();
+  if (state.redactedText.trim().length < 20) {
+    showOrderError(t('errShortDoc'));
+    return;
+  }
+  const code = $('voucher-code-input').value.trim();
+  if (code.length < 8) {
+    showOrderError(t('errBadVoucher'));
+    return;
+  }
+
+  const replacementSecret = generateBearerCode('OVR');
+  const replacementHash = await sha256HexBrowser(replacementSecret);
+  state.pendingReplacementSecret = replacementSecret;
+
+  const btn = $('btn-redeem-voucher');
+  btn.disabled = true;
+  try {
+    const res = await fetch('/api/orders/redeem-voucher', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        voucherCode: code,
+        category: $('case-category').value,
+        language: state.lang,
+        redactedText: state.redactedText,
+        piiRedactedCount: state.vaultEntries.length,
+        refundVoucherHash: replacementHash,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      showOrderError(data.message || 'Voucher redemption failed');
+      return;
+    }
+    state.activeOrder = data.order;
+    $('active-checkout-card').classList.add('hidden');
+    await executeOrderAnalysis(data.order.orderId);
+  } catch (err) {
+    showOrderError(err instanceof Error ? err.message : 'Network error');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function renderActiveCheckout() {
+  const ord = state.activeOrder;
+  const card = $('active-checkout-card');
+  if (!ord) {
+    card.classList.add('hidden');
+    return;
+  }
+  card.classList.remove('hidden');
+
+  if (ord.qrSvg) {
+    $('checkout-qr-box').innerHTML = ord.qrSvg;
+  }
+
+  const dueDisplay = ord.status === 'partially_paid' ? `${ord.dueZec} TAZ remaining` : `${ord.priceZec} TAZ`;
+  $('checkout-due-zec').textContent = dueDisplay;
+  $('checkout-fiat-eq').textContent =
+    `(List ${ord.priceUsdFormatted} / ~${ord.priceKzt} ₸ · 10% testnet scale)`;
+
+  $('checkout-address').textContent = ord.shieldedAddress;
+  $('checkout-uri').textContent = ord.zip321Uri;
+  $('btn-open-wallet').href = ord.zip321Uri;
+
+  const pills = $('checkout-status-pills');
+  pills.innerHTML = '';
+  const statusPill = document.createElement('span');
+  statusPill.className =
+    'pill ' + (ord.status === 'paid' || ord.status === 'completed' ? 'live' : ord.status === 'partially_paid' ? 'simulated' : 'gold');
+  statusPill.textContent = `Status: ${ord.status.toUpperCase()}`;
+  pills.appendChild(statusPill);
+
+  if (ord.isSimulatedPayment) {
+    const sim = document.createElement('span');
+    sim.className = 'pill simulated';
+    sim.textContent = 'SIMULATED PAYMENT (JUDGE MODE)';
+    pills.appendChild(sim);
+  } else if (ord.primaryTxid) {
+    const txLink = document.createElement('a');
+    txLink.className = 'tx-chip';
+    txLink.href = ord.explorerUrl || '#';
+    txLink.target = '_blank';
+    txLink.textContent = `Tx ${ord.primaryTxid.slice(0, 12)}… (${ord.confirmations} conf) ↗`;
+    pills.appendChild(txLink);
+  }
+
+  const partialBox = $('checkout-partial-alert');
+  if (ord.status === 'partially_paid') {
+    partialBox.textContent = `Partial payment received (${ord.receivedZec} TAZ of ${ord.priceZec} TAZ). The QR code above has updated automatically to request ONLY the remaining ${ord.dueZec} TAZ.`;
+    partialBox.classList.remove('hidden');
+  } else {
+    partialBox.classList.add('hidden');
+  }
+
+  $('btn-simulate-pay').classList.toggle(
+    'hidden',
+    !state.bootstrap?.judgeMode || (ord.status !== 'awaiting_payment' && ord.status !== 'partially_paid'),
+  );
+  $('execute-row').classList.toggle('hidden', ord.status !== 'paid');
+  // Auto-collapse QR grid once terminal fulfilled/refunded to prevent accidental double-payment
+  const terminalDone = ord.status === 'completed' || ord.status === 'refunded_no_finding';
+  $('checkout-body-grid').classList.toggle('hidden', terminalDone);
+}
+
+function startOrderPolling() {
+  if (state.pollTimer) clearInterval(state.pollTimer);
+  state.pollTimer = setInterval(() => {
+    void pollOrderOnce(false);
+  }, 6000);
+}
+
+async function pollOrderOnce(force = false) {
+  if (!state.activeOrder) return;
+  const st = state.activeOrder.status;
+  if (st !== 'awaiting_payment' && st !== 'seen_mempool' && st !== 'partially_paid') {
+    if (state.pollTimer) clearInterval(state.pollTimer);
+    return;
+  }
+  try {
+    const res = await fetch(`/api/orders/${encodeURIComponent(state.activeOrder.orderId)}${force ? '?force=1' : ''}`);
+    if (!res.ok) return;
+    const data = await res.json();
+    state.activeOrder = data.order;
+    renderActiveCheckout();
+    if (data.order.status === 'paid') {
+      if (state.pollTimer) clearInterval(state.pollTimer);
+      await executeOrderAnalysis(data.order.orderId);
+    }
+  } catch {
+    // Keep polling quietly
+  }
+}
+
+async function simulateJudgePaymentForActiveOrder() {
+  if (!state.activeOrder) return;
+  const btn = $('btn-simulate-pay');
+  btn.disabled = true;
+  try {
+    const res = await fetch(`/api/orders/${encodeURIComponent(state.activeOrder.orderId)}/simulate-pay`, {
+      method: 'POST',
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      showOrderError(data.message || 'Simulation failed');
+      return;
+    }
+    state.activeOrder = data.order;
+    renderActiveCheckout();
+    await executeOrderAnalysis(data.order.orderId);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function executeOrderAnalysis(orderId) {
+  const loadingCard = $('analysis-loading-card');
+  const loadingStep = $('analysis-loading-step');
+  $('result-section').classList.add('hidden');
+  loadingCard.classList.remove('hidden');
+  loadingStep.textContent = t('runningPass1');
+
+  const stepTimer = setTimeout(() => {
+    loadingStep.textContent = t('runningPass2');
+  }, 1100);
+
+  try {
+    const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}/execute`, {
+      method: 'POST',
+    });
+    const data = await res.json();
+    clearTimeout(stepTimer);
+    loadingCard.classList.add('hidden');
+
+    if (data.order) {
+      state.activeOrder = data.order;
+      renderActiveCheckout();
+    }
+    if (!res.ok && !data.order) {
+      showOrderError(data.message || 'Inference failed');
+      return;
+    }
+    state.activeReport = data.report || null;
+    state.viewHydratedDoc = true;
+    renderOutcomeResult();
+  } catch (err) {
+    clearTimeout(stepTimer);
+    loadingCard.classList.add('hidden');
+    showOrderError(err instanceof Error ? err.message : 'Execution error');
+  }
+}
+
+function renderOutcomeResult() {
+  const ord = state.activeOrder;
+  const rep = state.activeReport;
+  if (!ord) return;
+
+  const sec = $('result-section');
+  sec.classList.remove('hidden');
+
+  const isRefunded = ord.status === 'refunded_no_finding' || rep?.outcomeVerdict === 'NO_ACTIONABLE_CLAIM';
+  const verdictBadge = $('result-verdict-badge');
+  verdictBadge.textContent = isRefunded ? t('reportRefundedBadge') : t('reportActionableBadge');
+  verdictBadge.className = 'pill ' + (isRefunded ? 'danger' : 'live');
+
+  $('result-sim-inference-badge').classList.toggle('hidden', !ord.isSimulatedInference);
+  $('result-sim-payment-badge').classList.toggle('hidden', !ord.isSimulatedPayment);
+
+  $('result-cost-receipt').textContent =
+    `Overpay Hold: ${(ord.authorizedCents / 100).toFixed(2)} USD → Captured: $${(ord.capturedCents / 100).toFixed(4)} → Released: $${(ord.releasedCents / 100).toFixed(4)}`;
+
+  $('result-summary').textContent = rep?.caseSummary ?? 'Order processed.';
+  const auditBox = $('result-auditor-note');
+  auditBox.textContent = rep?.auditorNote ?? 'Outcome Guarantee processed.';
+  auditBox.className = 'alert-banner ' + (isRefunded ? 'warn' : 'ok');
+
+  $('branch-actionable').classList.toggle('hidden', isRefunded);
+  $('branch-refunded').classList.toggle('hidden', !isRefunded);
+
+  if (!isRefunded && rep) {
+    const flist = $('findings-list');
+    flist.innerHTML = rep.findings
+      .map(
+        (f) => `
+        <div class="finding-item">
+          <div style="display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px;">
+            <strong>${escapeHtml(f.title)}</strong>
+            <span class="pill gold">${escapeHtml(f.contestedAmountDisplay)}</span>
+          </div>
+          <div class="finding-quote">"${escapeHtml(f.exactExcerpt)}"</div>
+          <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; font-size: 0.8rem;">
+            <span style="color: var(--text-muted);">${escapeHtml(f.violationBasis)}</span>
+            <span class="pill live">${escapeHtml(t('verifiedQuoteBadge'))}</span>
+          </div>
+        </div>
+      `,
+      )
+      .join('');
+
+    $('steps-list').innerHTML = (rep.actionSteps || []).map((s) => `<li style="margin-bottom: 6px;">${escapeHtml(s)}</li>`).join('');
+    renderDocumentPreview();
+  } else {
+    $('refund-replacement-voucher').textContent =
+      state.pendingReplacementSecret || 'Replacement voucher unlocked (hash committed at order creation)';
+    $('refund-ticket-box').textContent = ord.refundTicket
+      ? JSON.stringify(ord.refundTicket, null, 2)
+      : 'Voucher-only refund completed.';
+  }
+}
+
+function renderDocumentPreview() {
+  const rep = state.activeReport;
+  if (!rep) return;
+  const rawTemplate = rep.remedyDocumentTemplate || '';
+  const hydrated = rehydrateWithVault(rawTemplate, state.vaultEntries);
+  $('remedy-doc-box').textContent = state.viewHydratedDoc ? hydrated : rawTemplate;
+  $('btn-view-hydrated').className = 'btn btn-sm ' + (state.viewHydratedDoc ? 'btn-primary' : 'btn-secondary');
+  $('btn-view-raw-ai').className = 'btn btn-sm ' + (!state.viewHydratedDoc ? 'btn-primary' : 'btn-secondary');
+}
+
+/* ==================== TAB 2: GROUP AID VOUCHERS ==================== */
+async function regenerateAidCandidates() {
+  const items = [];
+  for (let i = 0; i < 3; i += 1) {
+    const code = generateBearerCode('OVR');
+    const hash = await sha256HexBrowser(code);
+    items.push({ code, hash });
+  }
+  state.aidCandidates = items;
+
+  $('aid-secrets-list').innerHTML = items
+    .map(
+      (it, idx) =>
+        `<div class="mono-box" style="color: var(--zec-gold-text); font-weight: 700;">#${idx + 1}: ${escapeHtml(it.code)}</div>`,
+    )
+    .join('');
+
+  $('aid-hashes-list').innerHTML = items
+    .map((it, idx) => `<div class="mono-box">#${idx + 1} SHA-256: ${escapeHtml(it.hash)}</div>`)
+    .join('');
+}
+
+async function mintAidPackOrder() {
+  if (state.aidCandidates.length !== 3) {
+    await regenerateAidCandidates();
+  }
+  const btn = $('btn-aid-mint');
+  btn.disabled = true;
+  try {
+    const res = await fetch('/api/orders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        kind: 'aid_pack_3',
+        category: 'aid_pool',
+        language: state.lang,
+        piiRedactedCount: 0,
+        aidPackTokenHashes: state.aidCandidates.map((c) => c.hash),
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) return;
+    state.activeAidOrder = data.order;
+    renderAidPackCheckout();
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function renderAidPackCheckout() {
+  const ord = state.activeAidOrder;
+  if (!ord) return;
+  $('aid-checkout-box').classList.remove('hidden');
+  if (ord.qrSvg) $('aid-qr-box').innerHTML = ord.qrSvg;
+  $('aid-price-zec').textContent = `${ord.priceZec} TAZ`;
+  $('aid-price-fiat').textContent = `(List ${ord.priceUsdFormatted} / ~${ord.priceKzt} ₸ for 3 unlinkable passes)`;
+  $('aid-uri-box').textContent = ord.zip321Uri;
+
+  const activated = ord.status === 'completed' || ord.status === 'paid';
+  const pill = $('aid-order-status-pill');
+  pill.textContent = activated
+    ? ord.isSimulatedPayment
+      ? '3 VOUCHERS ACTIVE (SIMULATED PAYMENT)'
+      : '3 VOUCHERS ACTIVE ON ZCASH'
+    : ord.status.toUpperCase();
+  pill.className = 'pill ' + (activated ? (ord.isSimulatedPayment ? 'simulated' : 'live') : 'gold');
+
+  $('btn-aid-simulate').classList.toggle('hidden', activated || !state.bootstrap?.judgeMode);
+  $('btn-aid-send-desk').classList.toggle('hidden', !activated);
+}
+
+/* ==================== TAB 3: UNIT ECONOMICS & SIMULATOR ==================== */
+async function refreshEconomics() {
+  try {
+    const res = await fetch('/api/economics');
+    if (!res.ok) return;
+    const data = await res.json();
+    const s = data.summary;
+
+    $('kpi-revenue').textContent = `$${(s.keptRevenueCents / 100).toFixed(2)}`;
+    $('kpi-revenue-sub').textContent =
+      `Gross $${(s.grossRevenueCents / 100).toFixed(2)} − Refunded $${(s.refundedRevenueCents / 100).toFixed(2)} (${s.completedCases} won, ${s.refundedCases} refunded)`;
+
+    $('kpi-aicost').textContent = `$${(s.totalInferenceCapturedCents / 100).toFixed(4)}`;
+    $('kpi-aicost-sub').textContent =
+      `Avg $${(s.avgCostPerCaseCents / 100).toFixed(4)}/case · Sunk on refunds: $${(s.sunkRefundInferenceCents / 100).toFixed(4)}`;
+
+    $('kpi-margin').textContent = `$${(s.netMarginCents / 100).toFixed(4)} (${s.grossMarginPercent}%)`;
+    $('kpi-margin-sub').textContent =
+      `Active Aid Vouchers: ${s.activeAidVouchers} · Redeemed: ${s.redeemedAidVouchers}`;
+
+    $('kpi-coverage').textContent = s.coverageMultiple ? `${s.coverageMultiple}×` : '∞ (No spend yet)';
+    $('kpi-allowance-sub').textContent = data.overpayTelemetry.configured
+      ? `Overpay Balance: ${data.overpayTelemetry.formattedBalance ?? '—'} · Allowance: ${(data.overpayTelemetry.allowanceAddress ?? 'u1...').slice(0, 16)}…`
+      : 'Set OVERPAY_TOKEN in .env to link live standing Zcash allowance_address';
+
+    const tbody = $('econ-ledger-tbody');
+    if (!data.recentLedger.length) {
+      tbody.innerHTML = `<tr><td colspan="9" style="text-align:center; color: var(--text-muted);">No orders recorded yet — run a preset case on Tab 1 to see real-time P&L accounting.</td></tr>`;
+    } else {
+      tbody.innerHTML = data.recentLedger
+        .map(
+          (row) => `
+          <tr>
+            <td style="font-family: var(--font-mono);">${escapeHtml(row.orderId)}</td>
+            <td>${escapeHtml(row.category)}</td>
+            <td><span class="pill ${row.status === 'completed' ? 'live' : row.status === 'refunded_no_finding' ? 'danger' : 'gold'}">${escapeHtml(row.status)}</span></td>
+            <td><span class="pill ${row.isSimulatedPayment ? 'simulated' : 'live'}">${escapeHtml(row.paymentMode)}</span></td>
+            <td><span class="pill ${row.isSimulatedInference ? 'simulated' : 'gold'}">${escapeHtml(row.inferenceMode || '—')}</span></td>
+            <td style="font-family: var(--font-mono);">$${(row.priceUsdCents / 100).toFixed(2)}</td>
+            <td style="font-family: var(--font-mono);">$${(row.capturedCents / 100).toFixed(4)}</td>
+            <td style="font-family: var(--font-mono); color: ${row.netMarginCents >= 0 ? '#6ee7b7' : '#fca5a5'};">$${(row.netMarginCents / 100).toFixed(4)}</td>
+            <td style="font-family: var(--font-mono);">${row.piiRedactedCount} masked</td>
+          </tr>
+        `,
+        )
+        .join('');
+    }
+  } catch {
+    // Ignore transient refresh failure
+  }
+}
+
+function updateBreakEvenSimulator() {
+  if (!state.bootstrap) return;
+  const refundPct = Number($('sim-refund-slider').value);
+  const priceCents = Number($('sim-price-slider').value);
+  const modelKey = $('sim-model-select').value;
+
+  $('sim-refund-val').textContent = `${refundPct}%`;
+  $('sim-price-val').textContent = `$${(priceCents / 100).toFixed(2)}`;
+
+  const models = state.bootstrap.overpayRateCard.models;
+  const m = models.find((x) => x.key === modelKey) || models[0];
+  if (!m) return;
+
+  // Typical 2-pass case: ~3,200 input tokens + ~1,450 output tokens across Pass 1 + Pass 2
+  const estCostCents = (3200 / 1_000_000) * m.inputCentsPerMtok + (1450 / 1_000_000) * m.outputCentsPerMtok;
+  const expectedKeptCents = priceCents * (1 - refundPct / 100);
+  const netProfitCents = expectedKeptCents - estCostCents;
+  const marginPct = expectedKeptCents > 0 ? (netProfitCents / expectedKeptCents) * 100 : -100;
+  const maxRefundCeiling = Math.max(0, Math.min(99.9, (1 - estCostCents / priceCents) * 100));
+  const profitable = netProfitCents > 0;
+
+  $('sim-output-card').innerHTML = `
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
+      <strong>2-Pass Unit Economics Forecast</strong>
+      <span class="pill ${profitable ? 'live' : 'danger'}">${profitable ? 'PROFITABLE' : 'NET LOSS'}</span>
+    </div>
+    <div style="font-family: var(--font-mono); font-size: 0.82rem; display: grid; gap: 7px;">
+      <div>Expected Kept Revenue / Case : <strong>$${(expectedKeptCents / 100).toFixed(4)}</strong></div>
+      <div>2-Pass Overpay Token Cost    : <strong>$${(estCostCents / 100).toFixed(5)}</strong> (${estCostCents.toFixed(3)}¢)</div>
+      <div>Expected Net Profit / Case   : <strong style="color: ${profitable ? '#6ee7b7' : '#fca5a5'};">$${(netProfitCents / 100).toFixed(4)} (${marginPct.toFixed(1)}%)</strong></div>
+      <div>Max Refund Rate Before Loss  : <strong>${maxRefundCeiling.toFixed(1)}%</strong></div>
+    </div>
+  `;
+}
+
+/* ==================== BOOTSTRAP & EVENT WIRING ==================== */
+async function init() {
+  document.querySelectorAll('.tab-btn').forEach((btn) => {
+    btn.addEventListener('click', () => switchTab(btn.getAttribute('data-tab') || 'desk'));
+  });
+  document.querySelectorAll('.lang-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.lang = btn.getAttribute('data-lang') || 'ru';
+      if (state.selectedPresetId && state.bootstrap) {
+        const preset = state.bootstrap.presets.find((p) => p.id === state.selectedPresetId);
+        if (preset) {
+          $('raw-doc-input').value = preset.rawText[state.lang] || preset.rawText.en;
+        }
+      }
+      applyTranslations();
+    });
+  });
+
+  $('raw-doc-input').addEventListener('input', () => {
+    state.selectedPresetId = null;
+    renderPresets();
+    updatePrivacyXray();
+  });
+  $('custom-mask-input').addEventListener('input', updatePrivacyXray);
+
+  $('btn-clear-doc').addEventListener('click', () => {
+    state.selectedPresetId = null;
+    state.activeOrder = null;
+    state.activeReport = null;
+    if (state.pollTimer) clearInterval(state.pollTimer);
+    $('raw-doc-input').value = '';
+    $('custom-mask-input').value = '';
+    $('order-form-error').classList.add('hidden');
+    $('active-checkout-card').classList.add('hidden');
+    $('result-section').classList.add('hidden');
+    renderPresets();
+    updatePrivacyXray();
+  });
+
+  $('btn-toggle-vault').addEventListener('click', () => {
+    state.showVaultTable = !state.showVaultTable;
+    $('vault-drawer').classList.toggle('hidden', !state.showVaultTable);
+  });
+
+  $('mode-btn-zec').addEventListener('click', () => setPayMode('zec'));
+  $('mode-btn-voucher').addEventListener('click', () => setPayMode('voucher'));
+
+  $('btn-create-invoice').addEventListener('click', () => void createSingleCaseZcashInvoice());
+  $('btn-redeem-voucher').addEventListener('click', () => void redeemAidVoucherAndRun());
+  $('btn-poll-now').addEventListener('click', () => void pollOrderOnce(true));
+  $('btn-simulate-pay').addEventListener('click', () => void simulateJudgePaymentForActiveOrder());
+  $('btn-execute-ai').addEventListener('click', () => {
+    if (state.activeOrder) void executeOrderAnalysis(state.activeOrder.orderId);
+  });
+
+  $('btn-copy-uri').addEventListener('click', async () => {
+    if (!state.activeOrder) return;
+    await navigator.clipboard.writeText(state.activeOrder.zip321Uri).catch(() => null);
+    const old = $('btn-copy-uri').textContent;
+    $('btn-copy-uri').textContent = t('copiedMsg');
+    setTimeout(() => {
+      $('btn-copy-uri').textContent = old;
+    }, 1400);
+  });
+
+  $('btn-view-hydrated').addEventListener('click', () => {
+    state.viewHydratedDoc = true;
+    renderDocumentPreview();
+  });
+  $('btn-view-raw-ai').addEventListener('click', () => {
+    state.viewHydratedDoc = false;
+    renderDocumentPreview();
+  });
+
+  $('btn-copy-doc').addEventListener('click', async () => {
+    await navigator.clipboard.writeText($('remedy-doc-box').textContent || '').catch(() => null);
+    const old = $('btn-copy-doc').textContent;
+    $('btn-copy-doc').textContent = t('copiedMsg');
+    setTimeout(() => {
+      $('btn-copy-doc').textContent = old;
+    }, 1400);
+  });
+
+  $('btn-download-doc').addEventListener('click', () => {
+    const content = $('remedy-doc-box').textContent || '';
+    const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `overrule-remedy-${state.activeOrder?.orderId || 'draft'}.md`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  });
+
+  $('btn-use-replacement').addEventListener('click', () => {
+    if (state.pendingReplacementSecret) {
+      setPayMode('voucher');
+      $('voucher-code-input').value = state.pendingReplacementSecret;
+      window.scrollTo({ top: 280, behavior: 'smooth' });
+    }
+  });
+
+  $('btn-aid-regen').addEventListener('click', () => void regenerateAidCandidates());
+  $('btn-aid-mint').addEventListener('click', () => void mintAidPackOrder());
+  $('btn-aid-simulate').addEventListener('click', async () => {
+    if (!state.activeAidOrder) return;
+    const res = await fetch(`/api/orders/${encodeURIComponent(state.activeAidOrder.orderId)}/simulate-pay`, {
+      method: 'POST',
+    });
+    if (res.ok) {
+      const data = await res.json();
+      state.activeAidOrder = data.order;
+      renderAidPackCheckout();
+    }
+  });
+  $('btn-aid-send-desk').addEventListener('click', () => {
+    if (state.aidCandidates[0]) {
+      switchTab('desk');
+      setPayMode('voucher');
+      $('voucher-code-input').value = state.aidCandidates[0].code;
+    }
+  });
+
+  $('sim-refund-slider').addEventListener('input', updateBreakEvenSimulator);
+  $('sim-price-slider').addEventListener('input', updateBreakEvenSimulator);
+  $('sim-model-select').addEventListener('change', updateBreakEvenSimulator);
+
+  try {
+    const res = await fetch('/api/bootstrap');
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    state.bootstrap = await res.json();
+    renderTopStatus();
+    await regenerateAidCandidates();
+    applyTranslations();
+    // Preload Scenario #1 so first-time visitors see the Live Privacy X-Ray in action within 1 second!
+    if (state.bootstrap.presets?.[0]) {
+      loadPreset(state.bootstrap.presets[0]);
+    }
+    updateBreakEvenSimulator();
+  } catch (err) {
+    const g = $('global-error');
+    g.textContent = `Could not connect to Overrule server: ${err instanceof Error ? err.message : String(err)}`;
+    g.classList.remove('hidden');
+  }
+}
+
+void init();

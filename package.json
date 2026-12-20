@@ -1,0 +1,31 @@
+{
+  "name": "overrule",
+  "version": "1.0.0",
+  "description": "Privacy-first, outcome-backed AI dispute & remedy desk paid in shielded Zcash and powered by Overpay",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "start": "node --experimental-strip-types src/server/index.ts",
+    "dev": "node --watch --experimental-strip-types src/server/index.ts",
+    "setup": "node --experimental-strip-types src/cli/setup.ts",
+    "wallet": "node --experimental-strip-types src/cli/wallet.ts",
+    "settle": "node --experimental-strip-types src/cli/settle.ts",
+    "test": "node --test --experimental-strip-types tests/*.test.ts",
+    "test:live": "node --experimental-strip-types src/cli/verify-testnet.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@scure/bip39": "^1.5.4",
+    "@zcashlabs/zcash.js": "2.0.1",
+    "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.0",
+    "@types/qrcode": "^1.5.5",
+    "playwright": "^1.51.0",
+    "typescript": "^5.8.2"
+  }
+}
