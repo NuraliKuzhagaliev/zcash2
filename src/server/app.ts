@@ -84,9 +84,10 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
 }
 
 function extractClientIp(req: IncomingMessage): string {
-  // Vercel's edge overwrites x-real-ip, so it is trustworthy only there; elsewhere a client could spoof it.
-  const edgeIp = process.env.VERCEL ? req.headers['x-real-ip'] : undefined;
-  if (typeof edgeIp === 'string' && edgeIp) return edgeIp;
+  // Behind a proxy every socket shares the proxy's address. Set CLIENT_IP_HEADER only when a proxy you control fills it in.
+  const header = process.env.CLIENT_IP_HEADER?.toLowerCase();
+  const forwarded = header ? req.headers[header] : undefined;
+  if (typeof forwarded === 'string' && forwarded) return forwarded.split(',')[0]!.trim();
   return req.socket?.remoteAddress || '127.0.0.1';
 }
 
