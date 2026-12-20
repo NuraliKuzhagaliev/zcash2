@@ -1,0 +1,7 @@
+.data
+.wallets
+.env
+.env.*
+node_modules
+tests
+*.sqlite*

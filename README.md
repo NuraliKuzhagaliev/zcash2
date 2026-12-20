@@ -135,6 +135,14 @@ Yes — tracked live to `$0.0001` precision from Overpay's `captured_cents` rece
   npm run settle                # Run isolated offline treasury & HMAC refund ticket audit (dry-run)
   ```
 
+### Vercel demo
+
+Live Judge Mode demo: https://overrule-theta.vercel.app — deploy with `vercel deploy --prod`.
+
+- `public/` is served from the CDN; `api/index.ts` runs the same HTTP server as a Vercel Function (`src/server/bootstrap.ts` is shared with `npm start`).
+- Payments and inference are **simulated**. Do not set `OVERPAY_TOKEN` there while `JUDGE_MODE=true`: anyone could simulate a payment and spend your real credits.
+- Orders live in `/tmp` and RAM of a single function instance. They are lost when it is recycled, and simultaneous visitors may land on different instances and get `order_not_found`. Run `npm start` on a persistent host for live Zcash payments.
+
 ---
 
 ## 6. Testing
