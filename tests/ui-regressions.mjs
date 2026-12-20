@@ -99,6 +99,35 @@ const cases = {
     assert.doesNotMatch(letter, /\{\{/);
     assert.ok(await page.locator('#btn-clear-doc').isEnabled());
   },
+  async 'the previous invoice cannot be paid while a new one is being created'() {
+    const page = await openDesk();
+    await invoice(page);
+    await page.route('**/api/orders', async (r) => {
+      await new Promise((done) => setTimeout(done, 700));
+      await r.continue();
+    });
+    await page.locator('.preset-card').nth(1).click();
+    await page.click('#btn-create-invoice');
+    assert.ok(await page.locator('#btn-simulate-pay').isDisabled());
+    await page.waitForSelector('#btn-simulate-pay:enabled');
+    await page.click('#btn-simulate-pay');
+    await page.waitForSelector('#result-section:visible');
+    assert.match(await copied(page), /Aigerim B\. Nurpeisova/);
+  },
+  async 'a refund shows and applies the voucher of its own order'() {
+    const page = await openDesk();
+    await page.locator('.preset-card').nth(3).click();
+    await invoice(page);
+    await page.click('#btn-simulate-pay');
+    await page.waitForSelector('#branch-refunded:visible');
+    const code = await page.textContent('#refund-replacement-voucher');
+    assert.match(code, /^OVR-/);
+    await page.fill('#refund-zec-addr', 'not-an-address');
+    await page.click('#btn-create-invoice');
+    await page.waitForSelector('#order-form-error:visible');
+    await page.click('#btn-use-replacement');
+    assert.equal(await page.inputValue('#voucher-code-input'), code);
+  },
   async 'the hero sample is masked by the real engine in every language'() {
     const page = await openDesk();
     const leaks = await page.evaluate(async () => {

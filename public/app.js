@@ -8,8 +8,8 @@ const state = {
   bootstrap: null,
   selectedPresetId: null,
   vaultEntries: [],
-  /** Vault frozen when an order is placed: the letter must never pick up identities from later edits. */
-  orderVault: [],
+  /** orderId -> vault and replacement voucher frozen when the order was placed, so a letter never picks up later edits. */
+  cases: new Map(),
   running: false,
   redactedText: '',
   showVaultTable: false,
@@ -17,7 +17,6 @@ const state = {
   activeOrder: null,
   activeReport: null,
   viewHydratedDoc: true,
-  pendingReplacementSecret: null,
   aidCandidates: [],
   activeAidOrder: null,
   pollTimer: null,
@@ -308,11 +307,11 @@ async function createSingleCaseZcashInvoice() {
   // Generate a blind 130-bit replacement voucher secret in browser RAM in case Outcome Guarantee triggers a voucher refund
   const replacementSecret = generateBearerCode('OVR');
   const replacementHash = await sha256HexBrowser(replacementSecret);
-  state.pendingReplacementSecret = replacementSecret;
 
   const btn = $('btn-create-invoice');
-  const vaultSnapshot = state.vaultEntries;
+  const placedCase = { vault: state.vaultEntries, replacementSecret };
   btn.disabled = true;
+  $('btn-simulate-pay').disabled = true;
   try {
     const res = await fetch('/api/orders', {
       method: 'POST',
@@ -333,7 +332,7 @@ async function createSingleCaseZcashInvoice() {
       return;
     }
     state.activeOrder = data.order;
-    state.orderVault = vaultSnapshot;
+    state.cases.set(data.order.orderId, placedCase);
     state.activeReport = null;
     hideResult();
     renderActiveCheckout();
@@ -342,7 +341,8 @@ async function createSingleCaseZcashInvoice() {
   } catch (err) {
     showOrderError(err instanceof Error ? err.message : 'Network error');
   } finally {
-    btn.disabled = false;
+    btn.disabled = state.running;
+    $('btn-simulate-pay').disabled = false;
   }
 }
 
@@ -361,10 +361,9 @@ async function redeemAidVoucherAndRun() {
 
   const replacementSecret = generateBearerCode('OVR');
   const replacementHash = await sha256HexBrowser(replacementSecret);
-  state.pendingReplacementSecret = replacementSecret;
 
   const btn = $('btn-redeem-voucher');
-  const vaultSnapshot = state.vaultEntries;
+  const placedCase = { vault: state.vaultEntries, replacementSecret };
   btn.disabled = true;
   try {
     const res = await fetch('/api/orders/redeem-voucher', {
@@ -385,7 +384,7 @@ async function redeemAidVoucherAndRun() {
       return;
     }
     state.activeOrder = data.order;
-    state.orderVault = vaultSnapshot;
+    state.cases.set(data.order.orderId, placedCase);
     state.activeReport = null;
     $('active-checkout-card').classList.add('hidden');
     await executeOrderAnalysis(data.order.orderId);
@@ -588,10 +587,15 @@ async function executeOrderAnalysis(orderId) {
   $('step-3').scrollIntoView({ block: 'start' });
 }
 
+function activeCase() {
+  return state.cases.get(state.activeOrder?.orderId) ?? { vault: [], replacementSecret: null };
+}
+
 function renderOutcomeResult() {
   const ord = state.activeOrder;
   const rep = state.activeReport;
   if (!ord || (ord.status !== 'completed' && ord.status !== 'refunded_no_finding')) return;
+  if (ord.status === 'completed' && !rep) return;
 
   const sec = $('result-section');
   sec.classList.remove('hidden');
@@ -642,8 +646,8 @@ function renderOutcomeResult() {
     const hasReplacement = Boolean(ord.refundTicket?.replacementVoucherActivated);
     const hasZecPayout = ord.refundTicket && BigInt(ord.refundTicket.refundZatoshis || '0') > 0n;
 
-    if (hasReplacement && state.pendingReplacementSecret) {
-      $('refund-replacement-voucher').textContent = state.pendingReplacementSecret;
+    if (hasReplacement && activeCase().replacementSecret) {
+      $('refund-replacement-voucher').textContent = activeCase().replacementSecret;
       $('btn-use-replacement').classList.remove('hidden');
     } else if (hasZecPayout) {
       $('refund-replacement-voucher').textContent = t('refundZecOnlyNotice');
@@ -662,7 +666,7 @@ function renderOutcomeResult() {
 /** Plain text of the document as currently shown; copy and download use it, never the animated DOM. */
 function currentDocumentText() {
   const template = state.activeReport?.remedyDocumentTemplate || '';
-  return state.viewHydratedDoc ? rehydrateWithVault(template, state.orderVault) : template;
+  return state.viewHydratedDoc ? rehydrateWithVault(template, activeCase().vault) : template;
 }
 
 function renderDocumentPreview() {
@@ -670,7 +674,7 @@ function renderDocumentPreview() {
   if (!rep) return;
   const box = $('remedy-doc-box');
   if (state.viewHydratedDoc) {
-    const originals = new Map(state.orderVault.map((e) => [e.token, e.original]));
+    const originals = new Map(activeCase().vault.map((e) => [e.token, e.original]));
     box.replaceChildren();
     let order = 0;
     for (const part of (rep.remedyDocumentTemplate || '').split(/(\{\{[A-Z]+_\d+\}\})/)) {
@@ -998,7 +1002,7 @@ async function init() {
   $('btn-clear-doc').addEventListener('click', () => {
     state.selectedPresetId = null;
     state.activeOrder = null;
-    state.orderVault = [];
+    state.cases.clear();
     state.activeReport = null;
     if (state.pollTimer) clearInterval(state.pollTimer);
     $('raw-doc-input').value = '';
@@ -1058,9 +1062,9 @@ async function init() {
   });
 
   $('btn-use-replacement').addEventListener('click', () => {
-    if (state.pendingReplacementSecret) {
+    if (activeCase().replacementSecret) {
       setPayMode('voucher');
-      $('voucher-code-input').value = state.pendingReplacementSecret;
+      $('voucher-code-input').value = activeCase().replacementSecret;
       $('form-pay-voucher').scrollIntoView({ block: 'center' });
     }
   });

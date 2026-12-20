@@ -190,6 +190,9 @@ describe('2. Client-Side Reversible PII Vault & Defense-in-Depth Server Scrubber
     for (const line of ['Қарыз алушы: Ахметов Данияр', 'Борышкер: Ахметов Данияр', 'Кому: Иванов Иван', 'Mr. John Smith, your bill']) {
       assert.equal(redactIntoVault(line, []).countsByCategory.PERSON, 1, line);
     }
+    for (const line of ['По такому — начислена незаконная комиссия 5000 тг', 'Қызметкер: айыппұл ұсталды заңсыз', '12 Palm Dr Late Fee 500 USD']) {
+      assert.equal(redactIntoVault(line, []).redactedText, line);
+    }
   });
 
   it('starts the address counter of a new database at the given index', () => {
