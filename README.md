@@ -12,7 +12,10 @@
 
 ## 1. Team
 - **Name:** Nurali Kuzhagaliev (`@NuraliKuzhagaliev`)
-- **Role:** Solo builder. Product definition, threat model & architecture, Zcash Testnet watch-only integration, Overpay metered inference & unit-economics verification, automated adversarial testing, and demo *(built during Zcash Build Weekend with AI coding assistance; see Section 3 disclosure below)*.
+- **Role:** Lead builder. Product definition, threat model & architecture, Zcash Testnet watch-only integration, Overpay metered inference & unit-economics verification, automated adversarial testing, and demo *(built during Zcash Build Weekend with AI coding assistance; see Section 3 disclosure below)*.
+
+- **Name:** Abylai Tabayev
+- **Role:** Tester. Testing of the site and user scenarios.
 
 ---
 
