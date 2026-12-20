@@ -96,7 +96,7 @@ Yes — tracked live to `$0.0001` precision from Overpay's `captured_cents` rece
 
   **Windows (PowerShell):**
   ```powershell
-  git clone https://github.com/NuraliKuzhagaliev/overrule.git overrule
+  git clone https://github.com/NuraliKuzhagaliev/zcash2.git overrule
   cd overrule
   npm.cmd install
   Copy-Item .env.example .env
@@ -104,7 +104,7 @@ Yes — tracked live to `$0.0001` precision from Overpay's `captured_cents` rece
 
   **macOS / Linux:**
   ```bash
-  git clone https://github.com/NuraliKuzhagaliev/overrule.git overrule
+  git clone https://github.com/NuraliKuzhagaliev/zcash2.git overrule
   cd overrule
   npm install
   cp .env.example .env
