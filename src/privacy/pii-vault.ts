@@ -176,13 +176,13 @@ export function redactIntoVault(rawText: string, customTerms: string[] = []): Re
 
   // 7A. Explicitly labeled Full Names in RU / KZ / EN (horizontal whitespace only so names never cross newlines!)
   working = working.replace(
-    /(?<=((?:ФИО|Аты-жөні|За[её]мщик|Должник|Пациент|Клиент|Работник|Сотрудник|Заявитель|Арендатор|Отправитель|Получатель|Full[ \t]+Name|Name|Client|Patient|Borrower|Debtor|Customer|Claimant|Applicant|Employee|Tenant)[ \t]*[:—-][ \t]*))((?:(?:Dr|Mr|Mrs|Ms|Prof)\.?[ \t]+)?[А-ЯЁӘҒҚҢӨҰҮҺІA-Z][а-яёәғқңөұүһіa-z'’-]+(?:[ \t]+(?:[А-ЯЁӘҒҚҢӨҰҮҺІA-Z]\.|[А-ЯЁӘҒҚҢӨҰҮҺІA-Z][а-яёәғқңөұүһіa-z'’-]+)){1,3})/gi,
+    /(?<=((?:ФИО|Аты-жөні|Қарыз[ \t]+алушы|Борышкер|Науқас|Қызметкер|Жұмыскер|Өтініш[ \t]+беруші|Кому|Кімге|За[её]мщик|Должник|Пациент|Клиент|Работник|Сотрудник|Заявитель|Арендатор|Отправитель|Получатель|Full[ \t]+Name|Name|Client|Patient|Borrower|Debtor|Customer|Claimant|Applicant|Employee|Tenant)[ \t]*[:—-][ \t]*))((?:(?:Dr|Mr|Mrs|Ms|Prof)\.?[ \t]+)?[А-ЯЁӘҒҚҢӨҰҮҺІA-Z][а-яёәғқңөұүһіa-z'’-]+(?:[ \t]+(?:[А-ЯЁӘҒҚҢӨҰҮҺІA-Z]\.|[А-ЯЁӘҒҚҢӨҰҮҺІA-Z][а-яёәғқңөұүһіa-z'’-]+)){1,3})/gi,
     (_full, _prefix, personName: string) => allocateToken('PERSON', personName),
   );
 
   // 7B. Salutations in EN / RU / KZ (`Dear John Smith`, `Уважаемый Данияр Серикович`, `Құрметті Айгерім Болатқызы`)
   working = working.replace(
-    /(?<=((?:Dear|Уважаем(?:ый|ая)|Құрметті)[ \t]+))([А-ЯЁӘҒҚҢӨҰҮҺІA-Z][а-яёәғқңөұүһіa-z'’-]+(?:[ \t]+(?:[А-ЯЁӘҒҚҢӨҰҮҺІA-Z]\.|[А-ЯЁӘҒҚҢӨҰҮҺІA-Z][а-яёәғқңөұүһіa-z'’-]+)){1,2})/g,
+    /(?<=((?:Dear|Уважаем(?:ый|ая)|Құрметті|(?:Mr|Mrs|Ms|Dr)\.?)[ \t]+))([А-ЯЁӘҒҚҢӨҰҮҺІA-Z][а-яёәғқңөұүһіa-z'’-]+(?:[ \t]+(?:[А-ЯЁӘҒҚҢӨҰҮҺІA-Z]\.|[А-ЯЁӘҒҚҢӨҰҮҺІA-Z][а-яёәғқңөұүһіa-z'’-]+)){1,2})/g,
     (_full, _prefix, personName: string) => allocateToken('PERSON', personName),
   );
 

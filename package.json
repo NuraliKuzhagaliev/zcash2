@@ -15,7 +15,7 @@
     "settle": "node --experimental-strip-types src/cli/settle.ts",
     "test": "node --test --experimental-strip-types tests/*.test.ts",
     "test:live": "node --experimental-strip-types src/cli/verify-testnet.ts",
-    "test:ui": "node --experimental-strip-types tests/ui-responsive.mjs",
+    "test:ui": "node --experimental-strip-types tests/ui-responsive.mjs && node --experimental-strip-types tests/ui-regressions.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

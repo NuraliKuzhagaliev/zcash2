@@ -8,6 +8,9 @@ const state = {
   bootstrap: null,
   selectedPresetId: null,
   vaultEntries: [],
+  /** Vault frozen when an order is placed: the letter must never pick up identities from later edits. */
+  orderVault: [],
+  running: false,
   redactedText: '',
   showVaultTable: false,
   payMode: 'zec',
@@ -277,6 +280,17 @@ function setPayMode(mode) {
   $('order-form-error').classList.add('hidden');
 }
 
+/** Swaps the label for "Copied!"; a second click while it shows must not capture that text as the label. */
+function flashCopied(btn) {
+  clearTimeout(Number(btn.dataset.copiedTimer));
+  btn.textContent = t('copiedMsg');
+  btn.dataset.copiedTimer = String(
+    setTimeout(() => {
+      btn.textContent = t(btn.dataset.i18n);
+    }, 1400),
+  );
+}
+
 function showOrderError(msg) {
   const box = $('order-form-error');
   box.textContent = msg;
@@ -297,6 +311,7 @@ async function createSingleCaseZcashInvoice() {
   state.pendingReplacementSecret = replacementSecret;
 
   const btn = $('btn-create-invoice');
+  const vaultSnapshot = state.vaultEntries;
   btn.disabled = true;
   try {
     const res = await fetch('/api/orders', {
@@ -318,6 +333,7 @@ async function createSingleCaseZcashInvoice() {
       return;
     }
     state.activeOrder = data.order;
+    state.orderVault = vaultSnapshot;
     state.activeReport = null;
     hideResult();
     renderActiveCheckout();
@@ -348,6 +364,7 @@ async function redeemAidVoucherAndRun() {
   state.pendingReplacementSecret = replacementSecret;
 
   const btn = $('btn-redeem-voucher');
+  const vaultSnapshot = state.vaultEntries;
   btn.disabled = true;
   try {
     const res = await fetch('/api/orders/redeem-voucher', {
@@ -368,6 +385,8 @@ async function redeemAidVoucherAndRun() {
       return;
     }
     state.activeOrder = data.order;
+    state.orderVault = vaultSnapshot;
+    state.activeReport = null;
     $('active-checkout-card').classList.add('hidden');
     await executeOrderAnalysis(data.order.orderId);
   } catch (err) {
@@ -471,6 +490,7 @@ async function pollOrderOnce(force = false) {
     const res = await fetch(`/api/orders/${encodeURIComponent(state.activeOrder.orderId)}${force ? '?force=1' : ''}`);
     if (!res.ok) return;
     const data = await res.json();
+    if (state.running || state.activeOrder?.orderId !== data.order.orderId) return;
     state.activeOrder = data.order;
     renderActiveCheckout();
     if (data.order.status === 'paid') {
@@ -495,6 +515,7 @@ async function simulateJudgePaymentForActiveOrder() {
       showOrderError(data.message || 'Simulation failed');
       return;
     }
+    if (state.activeOrder?.orderId !== data.order.orderId) return;
     state.activeOrder = data.order;
     renderActiveCheckout();
     await executeOrderAnalysis(data.order.orderId);
@@ -513,46 +534,58 @@ function setLoaderPass(pass) {
   $('pass-2').className = pass === 2 ? 'active' : '';
 }
 
+/** While a paid case runs, nothing may replace or clear it. */
+function setRunning(running) {
+  state.running = running;
+  for (const id of ['btn-create-invoice', 'btn-redeem-voucher', 'btn-clear-doc', 'btn-execute-ai']) {
+    $(id).disabled = running;
+  }
+}
+
 async function executeOrderAnalysis(orderId) {
+  if (state.running) return;
+  setRunning(true);
   const loadingCard = $('analysis-loading-card');
   hideResult();
+  $('order-form-error').classList.add('hidden');
   $('execute-row').classList.add('hidden');
   setLoaderPass(1);
   loadingCard.classList.remove('hidden');
   loadingCard.scrollIntoView({ block: 'center' });
   // Keep both passes readable even when the simulated inference answers instantly
   const minimumDisplay = new Promise((resolve) => setTimeout(resolve, 2200));
+  const stepTimer = setTimeout(() => setLoaderPass(2), 1100);
 
-  const stepTimer = setTimeout(() => {
-    setLoaderPass(2);
-  }, 1100);
-
+  let failure = '';
   try {
-    const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}/execute`, {
-      method: 'POST',
-    });
-    const data = await res.json();
+    const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}/execute`, { method: 'POST' });
+    // A proxy error page is not JSON
+    const data = await res.json().catch(() => null);
     await minimumDisplay;
-    clearTimeout(stepTimer);
-    loadingCard.classList.add('hidden');
-
-    if (data.order) {
+    if (data?.order) {
       state.activeOrder = data.order;
-      renderActiveCheckout();
+      state.activeReport = data.report || null;
     }
-    if (!res.ok && !data.order) {
-      showOrderError(data.message || 'Inference failed');
-      return;
-    }
-    state.activeReport = data.report || null;
-    state.viewHydratedDoc = true;
-    renderOutcomeResult();
-    $('step-3').scrollIntoView({ block: 'start' });
-  } catch (err) {
-    clearTimeout(stepTimer);
-    loadingCard.classList.add('hidden');
-    showOrderError(err instanceof Error ? err.message : 'Execution error');
+    if (!data?.order) failure = data?.message || t('errRunRetry');
+    else if (data.order.status === 'completed' && !data.report) failure = t('errReportLost');
+    else if (!['completed', 'refunded_no_finding'].includes(data.order.status)) failure = data.message || t('errRunRetry');
+  } catch {
+    failure = t('errRunRetry');
   }
+  clearTimeout(stepTimer);
+  loadingCard.classList.add('hidden');
+  setRunning(false);
+  // Brings the "run" button back for an order that is still paid
+  renderActiveCheckout();
+
+  if (failure) {
+    showOrderError(failure);
+    $('order-form-error').scrollIntoView({ block: 'center' });
+    return;
+  }
+  state.viewHydratedDoc = true;
+  renderOutcomeResult();
+  $('step-3').scrollIntoView({ block: 'start' });
 }
 
 function renderOutcomeResult() {
@@ -629,7 +662,7 @@ function renderOutcomeResult() {
 /** Plain text of the document as currently shown; copy and download use it, never the animated DOM. */
 function currentDocumentText() {
   const template = state.activeReport?.remedyDocumentTemplate || '';
-  return state.viewHydratedDoc ? rehydrateWithVault(template, state.vaultEntries) : template;
+  return state.viewHydratedDoc ? rehydrateWithVault(template, state.orderVault) : template;
 }
 
 function renderDocumentPreview() {
@@ -637,7 +670,7 @@ function renderDocumentPreview() {
   if (!rep) return;
   const box = $('remedy-doc-box');
   if (state.viewHydratedDoc) {
-    const originals = new Map(state.vaultEntries.map((e) => [e.token, e.original]));
+    const originals = new Map(state.orderVault.map((e) => [e.token, e.original]));
     box.replaceChildren();
     let order = 0;
     for (const part of (rep.remedyDocumentTemplate || '').split(/(\{\{[A-Z]+_\d+\}\})/)) {
@@ -918,14 +951,16 @@ async function fetchBootstrap() {
     $('presets-grid').append(note);
   }, 2500);
   try {
-    for (let attempt = 1; ; attempt += 1) {
+    // The free host needs up to a minute to wake and may refuse connections meanwhile
+    const giveUpAt = Date.now() + 75_000;
+    for (;;) {
       try {
         const res = await fetch('/api/bootstrap');
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return await res.json();
       } catch (err) {
-        if (attempt >= 3) throw err;
-        await new Promise((resolve) => setTimeout(resolve, 2500));
+        if (Date.now() > giveUpAt) throw err;
+        await new Promise((resolve) => setTimeout(resolve, 3000));
       }
     }
   } finally {
@@ -963,6 +998,7 @@ async function init() {
   $('btn-clear-doc').addEventListener('click', () => {
     state.selectedPresetId = null;
     state.activeOrder = null;
+    state.orderVault = [];
     state.activeReport = null;
     if (state.pollTimer) clearInterval(state.pollTimer);
     $('raw-doc-input').value = '';
@@ -977,6 +1013,7 @@ async function init() {
   $('btn-toggle-vault').addEventListener('click', () => {
     state.showVaultTable = !state.showVaultTable;
     $('vault-drawer').classList.toggle('hidden', !state.showVaultTable);
+    $('btn-toggle-vault').setAttribute('aria-expanded', String(state.showVaultTable));
   });
 
   $('mode-btn-zec').addEventListener('click', () => setPayMode('zec'));
@@ -993,11 +1030,7 @@ async function init() {
   $('btn-copy-uri').addEventListener('click', async () => {
     if (!state.activeOrder) return;
     await navigator.clipboard.writeText(state.activeOrder.zip321Uri).catch(() => null);
-    const old = $('btn-copy-uri').textContent;
-    $('btn-copy-uri').textContent = t('copiedMsg');
-    setTimeout(() => {
-      $('btn-copy-uri').textContent = old;
-    }, 1400);
+    flashCopied($('btn-copy-uri'));
   });
 
   $('btn-view-hydrated').addEventListener('click', () => {
@@ -1011,11 +1044,7 @@ async function init() {
 
   $('btn-copy-doc').addEventListener('click', async () => {
     await navigator.clipboard.writeText(currentDocumentText()).catch(() => null);
-    const old = $('btn-copy-doc').textContent;
-    $('btn-copy-doc').textContent = t('copiedMsg');
-    setTimeout(() => {
-      $('btn-copy-doc').textContent = old;
-    }, 1400);
+    flashCopied($('btn-copy-doc'));
   });
 
   $('btn-download-doc').addEventListener('click', () => {
@@ -1042,11 +1071,7 @@ async function init() {
   $('btn-aid-copy-uri').addEventListener('click', async () => {
     if (!state.activeAidOrder) return;
     await navigator.clipboard.writeText(state.activeAidOrder.zip321Uri).catch(() => null);
-    const old = $('btn-aid-copy-uri').textContent;
-    $('btn-aid-copy-uri').textContent = t('copiedMsg');
-    setTimeout(() => {
-      $('btn-aid-copy-uri').textContent = old;
-    }, 1400);
+    flashCopied($('btn-aid-copy-uri'));
   });
   $('btn-aid-simulate').addEventListener('click', async () => {
     if (!state.activeAidOrder) return;
@@ -1078,14 +1103,19 @@ async function init() {
     await regenerateAidCandidates();
     renderPresets();
     // Do not overwrite text the visitor pasted while the server was waking up
-    if (state.bootstrap.presets?.[0] && !$('raw-doc-input').value.trim()) {
+    const untouched = !$('raw-doc-input').value.trim() && !$('custom-mask-input').value.trim();
+    if (state.bootstrap.presets?.[0] && untouched) {
       loadPreset(state.bootstrap.presets[0]);
     }
     updateBreakEvenSimulator();
   } catch (err) {
-    const g = $('global-error');
-    g.textContent = `Could not connect to Overrule server: ${err instanceof Error ? err.message : String(err)}`;
-    g.classList.remove('hidden');
+    console.warn('Bootstrap failed', err);
+    const box = document.createElement('div');
+    box.className = 'alert-banner warn wake-note';
+    box.setAttribute('role', 'alert');
+    box.dataset.i18n = 'errServerDown';
+    box.textContent = t('errServerDown');
+    $('presets-grid').replaceChildren(box);
   }
 }
 

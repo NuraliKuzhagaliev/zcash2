@@ -237,7 +237,7 @@ function initHeroShader() {
     canvas.width = Math.max(1, Math.round(canvas.clientWidth * 0.5));
     canvas.height = Math.max(1, Math.round(canvas.clientHeight * 0.5));
     gl.viewport(0, 0, canvas.width, canvas.height);
-    if (!raf) requestAnimationFrame(draw);
+    if (!raf) raf = requestAnimationFrame(draw);
   };
 
   new ResizeObserver(resize).observe(canvas);

@@ -186,6 +186,19 @@ describe('2. Client-Side Reversible PII Vault & Defense-in-Depth Server Scrubber
     assert.equal(restored, raw);
   });
 
+  it('masks names after Kazakh labels and English titles', () => {
+    for (const line of ['Қарыз алушы: Ахметов Данияр', 'Борышкер: Ахметов Данияр', 'Кому: Иванов Иван', 'Mr. John Smith, your bill']) {
+      assert.equal(redactIntoVault(line, []).countsByCategory.PERSON, 1, line);
+    }
+  });
+
+  it('starts the address counter of a new database at the given index', () => {
+    const store = new OverruleStore(':memory:', 'test-hmac-secret-key-123456', 987_654_321);
+    assert.equal(store.allocateOrderIndex(), 987_654_321);
+    assert.equal(store.allocateOrderIndex(), 987_654_322);
+    store.close();
+  });
+
   it('masks English names, international E.164 phones, ISO-7064 Mod-97 IBANs, and hyphen-grouped IINs', () => {
     assert.equal(isValidOrKazakhIban('DE89370400440532013000'), true);
     assert.equal(isValidOrKazakhIban('DE89370400440532013001'), false);

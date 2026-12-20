@@ -180,6 +180,17 @@ a:hover {
   gap: 8px 16px;
 }
 
+/* Always its own row, so the strip does not grow when the rates arrive */
+#top-rate-summary {
+  flex-basis: 100%;
+  min-height: 1.5em;
+}
+
+::placeholder {
+  color: var(--text-muted);
+  opacity: 1;
+}
+
 .status-badges {
   display: flex;
   flex-wrap: wrap;
@@ -605,7 +616,9 @@ a:hover {
   list-style: none;
 }
 
+/* Container units let the pulse travel the full edge with transform only */
 .flow-node {
+  container-type: inline-size;
   position: relative;
   padding-top: 18px;
   border-top: 1px solid var(--border-strong);
@@ -661,7 +674,7 @@ a:hover {
 
 @keyframes pulse-run {
   0% {
-    left: 0;
+    transform: translateX(0);
     opacity: 0;
   }
   4%,
@@ -670,7 +683,7 @@ a:hover {
   }
   21%,
   100% {
-    left: calc(100% - 70px);
+    transform: translateX(calc(100cqw - 70px));
     opacity: 0;
   }
 }
@@ -1056,6 +1069,11 @@ a:hover {
   grid-template-columns: 250px 1fr;
   gap: 20px;
   align-items: start;
+}
+
+/* A paid aid pack hides its QR: let the details use the whole card */
+.checkout-grid:has(> .qr-frame.hidden) {
+  grid-template-columns: 1fr;
 }
 
 @media (max-width: 720px) {

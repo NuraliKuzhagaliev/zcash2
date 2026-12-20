@@ -116,7 +116,11 @@ export class OverruleStore {
   readonly #db: DatabaseSync;
   readonly #hmacSecret: string;
 
-  constructor(dbPath: string, hmacSecret: string) {
+  /**
+   * `firstOrderIndex` seeds the address counter of a new database. A random start keeps addresses unique on hosts
+   * without a persistent disk, where every restart begins with an empty database.
+   */
+  constructor(dbPath: string, hmacSecret: string, firstOrderIndex = 1) {
     if (!hmacSecret || hmacSecret.length < 16) {
       throw new Error('OverruleStore requires a non-empty HMAC signing secret (>= 16 chars)');
     }
@@ -126,6 +130,9 @@ export class OverruleStore {
     this.#db = new DatabaseSync(dbPath);
     this.#hmacSecret = hmacSecret;
     this.#initSchema();
+    this.#db
+      .prepare(`INSERT OR IGNORE INTO meta_counters (name, val) VALUES ('next_order_index', ?)`)
+      .run(firstOrderIndex);
   }
 
   #initSchema(): void {
@@ -143,7 +150,6 @@ export class OverruleStore {
         val TEXT NOT NULL
       );
 
-      INSERT OR IGNORE INTO meta_counters (name, val) VALUES ('next_order_index', 1);
       INSERT OR IGNORE INTO meta_counters (name, val) VALUES ('last_chain_tip', 0);
 
       CREATE TABLE IF NOT EXISTS orders (

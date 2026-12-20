@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { OverpayClient } from '../overpay/client.ts';
@@ -45,7 +46,7 @@ async function main(): Promise<void> {
   const resolvedDataDir = join(process.cwd(), dataDir);
   const dbPath = join(resolvedDataDir, 'overrule.sqlite');
   const hmacSecret = loadOrCreateHmacSecret(resolvedDataDir, process.env.REFUND_SIGNING_SECRET);
-  const store = new OverruleStore(dbPath, hmacSecret);
+  const store = new OverruleStore(dbPath, hmacSecret, randomInt(1, 2 ** 40));
 
   let scanner: WatchOnlyScanner;
   if (ufvk && ufvk.startsWith('uview') && process.env.OFFLINE_SCANNER !== '1') {
