@@ -66,7 +66,7 @@ async function main(): Promise<void> {
   mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
 
   console.log(`[setup] Connecting to Zcash Testnet lightwalletd (${LIGHTWALLETD_URL})...`);
-  const light = await openLightClient(LIGHTWALLETD_URL, 'testnet');
+  const light = await openLightClient(LIGHTWALLETD_URL, 'testnet', { channelIdleMs: 0 });
   const tip = await queryChainTip(light);
   const birthdayHeight = Math.max(4_726_000, tip.height - 10);
   console.log(`[setup] Connected to Zcash Testnet! Chain tip height: ${tip.height}`);
@@ -157,6 +157,7 @@ async function main(): Promise<void> {
     network: 'testnet',
     ufvk: merchantUfvk,
     birthdayHeight: effectiveBirthday,
+    channelIdleMs: 0,
   });
   const order1Address = await scanner.deriveOrderAddress(1);
   const order2Address = await scanner.deriveOrderAddress(2);

@@ -1,3 +1,5 @@
+import { addresses, defineNetwork } from '@zcashlabs/zcash.js';
+import type { Network } from '@zcashlabs/zcash.js';
 import QRCode from 'qrcode';
 
 export const ZATOSHIS_PER_ZEC = 100_000_000n;
@@ -21,7 +23,21 @@ export interface ParsedZip321Request {
   message: string | null;
 }
 
-/** Returns true if an address prefix denotes a transparent or TEX recipient where memos are forbidden by ZIP-321. */
+const networkCache = new Map<'testnet' | 'mainnet', Promise<Network>>();
+
+function getCachedNetwork(net: 'testnet' | 'mainnet'): Promise<Network> {
+  let cached = networkCache.get(net);
+  if (!cached) {
+    cached = defineNetwork(net);
+    networkCache.set(net, cached);
+  }
+  return cached;
+}
+
+/** Strict RFC 3986 / ZIP-321 qchar validator (unreserved / pct-encoded / sub-delims excluding & and = / : / @). */
+const ZIP321_QCHAR_RE = /^(?:[A-Za-z0-9\-._~!$'()*+,;:@]|%[0-9A-Fa-f]{2})*$/;
+
+/** Returns true if an address prefix denotes a legacy transparent or TEX recipient where memos are forbidden by ZIP-321. */
 export function isTransparentOrTexAddress(address: string): boolean {
   const lower = address.trim().toLowerCase();
   return (
@@ -34,10 +50,57 @@ export function isTransparentOrTexAddress(address: string): boolean {
   );
 }
 
-/** Validates basic Zcash testnet or mainnet shielded address shape. */
-export function isShieldedAddress(address: string, network: 'testnet' | 'mainnet' = 'testnet'): boolean {
+/**
+ * Cryptographically decodes and validates a Zcash address against ZIP-316 (Bech32m + F4Jumble) / Sapling Bech32
+ * using `@zcashlabs/zcash.js` (`addresses.decode`), ensuring:
+ *  1. Valid checksum and exact network match (`testnet` vs `mainnet`).
+ *  2. At least one shielded receiver (`orchard` or `sapling`).
+ *  3. Zero transparent or post-quantum transparent receivers (`p2pkh`, `p2sh`, `bonsai`) when `strictShieldedOnly` is true,
+ *     preventing Bonsai-only transparent `utest1...` Unified Addresses or de-shielding leaks!
+ */
+export async function validateShieldedZcashAddress(
+  address: string,
+  networkName: 'testnet' | 'mainnet' = 'testnet',
+  strictShieldedOnly = true,
+): Promise<{ valid: boolean; reason?: string }> {
   const trimmed = address.trim();
   if (!trimmed || /\s/.test(trimmed) || isTransparentOrTexAddress(trimmed)) {
+    return { valid: false, reason: 'Transparent or malformed address prefix' };
+  }
+  try {
+    const network = await getCachedNetwork(networkName);
+    const decoded = await addresses.decode({ network, address: trimmed });
+    const receivers = decoded.knownReceivers;
+    const hasShielded = receivers.includes('orchard') || receivers.includes('sapling');
+    if (!hasShielded) {
+      return {
+        valid: false,
+        reason: 'Address lacks a shielded Orchard/Ironwood or Sapling receiver (e.g. Bonsai-only transparent UA)',
+      };
+    }
+    if (strictShieldedOnly) {
+      const hasTransparent =
+        receivers.includes('p2pkh') || receivers.includes('p2sh') || receivers.includes('bonsai');
+      if (hasTransparent) {
+        return {
+          valid: false,
+          reason: 'Unified Address bundles a transparent receiver; Overrule requires shielded-only addresses to prevent de-shielding',
+        };
+      }
+    }
+    return { valid: true };
+  } catch (err) {
+    return {
+      valid: false,
+      reason: err instanceof Error ? err.message : 'Failed Bech32m / F4Jumble checksum verification',
+    };
+  }
+}
+
+/** Synchronous structural pre-check (used before async cryptographic `validateShieldedZcashAddress`). */
+export function hasShieldedAddressPrefix(address: string, network: 'testnet' | 'mainnet' = 'testnet'): boolean {
+  const trimmed = address.trim();
+  if (!trimmed || /[?\s&#]/.test(trimmed) || isTransparentOrTexAddress(trimmed)) {
     return false;
   }
   if (network === 'testnet') {
@@ -89,7 +152,6 @@ export function decodeMemoBase64Url(encoded: string): { bytes: Uint8Array; text:
   if (!/^[A-Za-z0-9_-]*$/.test(encoded)) {
     throw new SyntaxError('ZIP-321 memo must use unpadded base64url characters only');
   }
-  // Reject padded or non-canonical lengths (mod 4 === 1 is impossible in base64url)
   if (encoded.length % 4 === 1) {
     throw new SyntaxError('Malformed base64url memo length');
   }
@@ -97,11 +159,9 @@ export function decodeMemoBase64Url(encoded: string): { bytes: Uint8Array; text:
   if (buf.byteLength > MAX_MEMO_BYTES) {
     throw new RangeError(`Decoded ZIP-321 memo exceeds ${MAX_MEMO_BYTES} bytes`);
   }
-  // Re-encode to verify canonical base64url representation (prevents non-zero trailing bit malleability)
   if (buf.toString('base64url') !== encoded) {
     throw new SyntaxError('Non-canonical base64url memo encoding');
   }
-  // Per ZIP-302, leading byte >= 0xF5 denotes binary/empty memo rather than UTF-8 text
   if (buf.byteLength > 0 && buf[0]! >= 0xf5) {
     return { bytes: new Uint8Array(buf), text: null };
   }
@@ -109,7 +169,6 @@ export function decodeMemoBase64Url(encoded: string): { bytes: Uint8Array; text:
   return { bytes: new Uint8Array(buf), text };
 }
 
-/** Encodes qchar string value per RFC 3986 / ZIP-321. */
 function encodeQParam(value: string): string {
   return encodeURIComponent(value).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
 }
@@ -120,8 +179,8 @@ function encodeQParam(value: string): string {
  */
 export function buildZip321Uri(input: Zip321RequestInput): string {
   const address = input.address.trim();
-  if (!address || /[?\s&#]/.test(address)) {
-    throw new SyntaxError('Invalid Zcash destination address');
+  if (!address || !/^[A-Za-z0-9]+$/.test(address)) {
+    throw new SyntaxError('Invalid Zcash destination address characters');
   }
   if (input.amountZatoshis < 0n || input.amountZatoshis > MAX_ZATOSHIS) {
     throw new RangeError('Invalid Zcash payment amount');
@@ -146,10 +205,7 @@ export function buildZip321Uri(input: Zip321RequestInput): string {
 }
 
 /**
- * Strict fail-closed ZIP-321 parser.
- * - Case-insensitive `zcash:` scheme (ABNF compliance, librustzcash#3164)
- * - Rejects duplicate keys, multi-recipient `.N` indices, and unknown `req-*` parameters
- * - Rejects memos attached to transparent/TEX addresses
+ * Strict fail-closed ZIP-321 parser (synchronous syntax check; pair with `validateZip321Cryptographic` for full receiver verification).
  */
 export function parseZip321Uri(uri: string): ParsedZip321Request {
   const trimmed = uri.trim();
@@ -173,6 +229,9 @@ export function parseZip321Uri(uri: string): ParsedZip321Request {
       const rawKey = eqIdx >= 0 ? part.slice(0, eqIdx) : part;
       const rawVal = eqIdx >= 0 ? part.slice(eqIdx + 1) : '';
 
+      if (!/^[A-Za-z0-9+-]+(?:\.\d+)?$/.test(rawKey)) {
+        throw new SyntaxError(`Invalid ZIP-321 parameter name "${rawKey}"`);
+      }
       if (/\.\d+$/.test(rawKey)) {
         throw new SyntaxError(`Multi-recipient parameter "${rawKey}" rejected in single-order mode`);
       }
@@ -182,13 +241,16 @@ export function parseZip321Uri(uri: string): ParsedZip321Request {
       if (rawKey.startsWith('req-')) {
         throw new SyntaxError(`Unsupported required ZIP-321 parameter "${rawKey}" (fail-closed)`);
       }
+      if (!ZIP321_QCHAR_RE.test(rawVal)) {
+        throw new SyntaxError(`Invalid qchar encoding in ZIP-321 parameter "${rawKey}"`);
+      }
       seen.set(rawKey, rawVal);
     }
   }
 
   const address = rawAddress || seen.get('address') || '';
-  if (!address || (rawAddress && seen.has('address'))) {
-    throw new SyntaxError('ZIP-321 URI must specify exactly one recipient address');
+  if (!address || (rawAddress && seen.has('address')) || !/^[A-Za-z0-9]+$/.test(address)) {
+    throw new SyntaxError('ZIP-321 URI must specify exactly one valid alphanumeric recipient address');
   }
 
   let amountZatoshis: bigint | null = null;
@@ -223,6 +285,21 @@ export function parseZip321Uri(uri: string): ParsedZip321Request {
     label,
     message,
   };
+}
+
+/** Full cryptographic ZIP-321 + ZIP-316 validation rejecting memos on Bonsai-only transparent Unified Addresses. */
+export async function validateZip321Cryptographic(
+  uri: string,
+  networkName: 'testnet' | 'mainnet' = 'testnet',
+): Promise<ParsedZip321Request> {
+  const parsed = parseZip321Uri(uri);
+  const net = await getCachedNetwork(networkName);
+  const decoded = await addresses.decode({ network: net, address: parsed.address });
+  const hasShielded = decoded.knownReceivers.includes('orchard') || decoded.knownReceivers.includes('sapling');
+  if (parsed.memoBytes !== null && !hasShielded) {
+    throw new SyntaxError('ZIP-321 forbids memo parameters onUnified Addresses without a shielded receiver (e.g. Bonsai-only)');
+  }
+  return parsed;
 }
 
 /** Generates a clean, responsive SVG QR code for a ZIP-321 URI. */

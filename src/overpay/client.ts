@@ -170,7 +170,7 @@ export class OverpayClient {
 
   /**
    * Executes one metered AI Inference turn via `POST /api/v1/orders` + polling `GET /api/v1/orders/{id}`.
-   * Automatically retries once on `fallbackModel` if the primary upstream provider reports unavailable (0¢ charged).
+   * Automatically retries once on `fallbackModel` if the primary upstream provider fails/times out.
    */
   async runMeteredTurn(params: {
     model: string;
@@ -186,7 +186,7 @@ export class OverpayClient {
       return await this.#placeAndWaitSingleModel({
         model: params.model,
         messages: params.messages,
-        maxTokens: params.maxTokens ?? 1600,
+        maxTokens: params.maxTokens ?? 1800,
         spendAuthorizationId: params.spendAuthorizationId ?? null,
         authorizationCents: params.authorizationCents ?? 25,
         clientSessionId: params.clientSessionId,
@@ -198,14 +198,17 @@ export class OverpayClient {
         params.fallbackModel &&
         params.fallbackModel !== params.model &&
         err instanceof OverpayApiError &&
-        (err.code === 'upstream_unavailable' || err.code === 'upstream_error' || err.code === 'rejected_upstream');
+        (err.code === 'upstream_unavailable' ||
+          err.code === 'upstream_error' ||
+          err.code === 'rejected_upstream' ||
+          err.code === 'upstream_timeout');
 
       if (!canFallback) throw err;
 
       return this.#placeAndWaitSingleModel({
         model: params.fallbackModel!,
         messages: params.messages,
-        maxTokens: params.maxTokens ?? 1600,
+        maxTokens: params.maxTokens ?? 1800,
         spendAuthorizationId: params.spendAuthorizationId ?? null,
         authorizationCents: params.authorizationCents ?? 25,
         clientSessionId: params.clientSessionId,
@@ -357,9 +360,11 @@ export class OverpayClient {
           );
         }
 
-        const authorizedCents = Number(ord.authorized_cents ?? args.authorizationCents);
         const capturedCents = Number(
           ord.captured_cents ?? parsedContent.charged_cents ?? ord.settled_amount_cents ?? 0,
+        );
+        const authorizedCents = Number(
+          ord.authorized_cents ?? (args.spendAuthorizationId ? capturedCents : args.authorizationCents),
         );
         const releasedCents = Number(ord.released_cents ?? Math.max(0, authorizedCents - capturedCents));
 

@@ -7,7 +7,7 @@ import type { WatchOnlyScanner, ZcashNetworkName } from '../zcash/watcher.ts';
 import { createOverruleHttpServer } from './app.ts';
 import { BillingReconciler } from './billing.ts';
 import { RateService } from './rates.ts';
-import { OverruleStore } from './store.ts';
+import { loadOrCreateHmacSecret, OverruleStore } from './store.ts';
 
 function loadDotEnvFile(): void {
   const envFile = join(process.cwd(), '.env');
@@ -42,8 +42,10 @@ async function main(): Promise<void> {
   const aidPack3UsdCents = Math.round(Number(process.env.AID_PACK_3_USD || 1.05) * 100);
   const testnetScale = Number(process.env.TESTNET_PRICE_SCALE || 0.1);
 
-  const dbPath = join(process.cwd(), dataDir, 'overrule.sqlite');
-  const store = new OverruleStore(dbPath, process.env.REFUND_SIGNING_SECRET);
+  const resolvedDataDir = join(process.cwd(), dataDir);
+  const dbPath = join(resolvedDataDir, 'overrule.sqlite');
+  const hmacSecret = loadOrCreateHmacSecret(resolvedDataDir, process.env.REFUND_SIGNING_SECRET);
+  const store = new OverruleStore(dbPath, hmacSecret);
 
   let scanner: WatchOnlyScanner;
   if (ufvk && ufvk.startsWith('uview') && process.env.OFFLINE_SCANNER !== '1') {
@@ -95,6 +97,7 @@ async function main(): Promise<void> {
     primaryModel: process.env.OVERPAY_PRIMARY_MODEL || 'openai/gpt-5-mini',
     auditorModel: process.env.OVERPAY_AUDITOR_MODEL || 'anthropic/claude-haiku-4.5',
     fallbackModel: process.env.OVERPAY_FALLBACK_MODEL || 'deepseek/deepseek-chat',
+    maxAuthCents: Number(process.env.OVERPAY_MAX_AUTH_CENTS || 25),
     sessionCapCents: Number(process.env.OVERPAY_SESSION_CAP_CENTS || 45),
     judgeModeAllowed: judgeMode,
   });

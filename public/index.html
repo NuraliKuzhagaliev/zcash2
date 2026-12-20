@@ -34,9 +34,9 @@
 
       <div class="topbar-controls">
         <nav class="tabs" role="tablist" aria-label="Workspace sections">
-          <button type="button" class="tab-btn active" data-tab="desk" role="tab" aria-selected="true" data-i18n="navDesk">1. Разбор и защита</button>
-          <button type="button" class="tab-btn" data-tab="aid" role="tab" aria-selected="false" data-i18n="navAid">2. Групповые ваучеры</button>
-          <button type="button" class="tab-btn" data-tab="econ" role="tab" aria-selected="false" data-i18n="navEcon">3. Экономика Overpay</button>
+          <button type="button" id="tab-btn-desk" class="tab-btn active" data-tab="desk" role="tab" aria-selected="true" aria-controls="tab-desk" data-i18n="navDesk">1. Разбор и защита</button>
+          <button type="button" id="tab-btn-aid" class="tab-btn" data-tab="aid" role="tab" aria-selected="false" aria-controls="tab-aid" data-i18n="navAid">2. Групповые ваучеры</button>
+          <button type="button" id="tab-btn-econ" class="tab-btn" data-tab="econ" role="tab" aria-selected="false" aria-controls="tab-econ" data-i18n="navEcon">3. Экономика Overpay</button>
         </nav>
 
         <div class="lang-switch" role="group" aria-label="Interface language">
@@ -61,7 +61,7 @@
     <div id="global-error" class="alert-banner error hidden" role="alert"></div>
 
     <!-- ==================== TAB 1: DISPUTE & REMEDY DESK ==================== -->
-    <main id="tab-desk">
+    <main id="tab-desk" role="tabpanel" aria-labelledby="tab-btn-desk">
       <section class="hero">
         <h1 data-i18n="heroTitle">Оспорьте несправедливый счёт, долг МФО или удержание — не раскрывая ФИО и ИИН облаку ИИ</h1>
         <p data-i18n="heroSubtitle"></p>
@@ -132,9 +132,9 @@
             <table class="vault-table">
               <thead>
                 <tr>
-                  <th>Token</th>
-                  <th>Type</th>
-                  <th>Local Value (Browser RAM)</th>
+                  <th data-i18n="vaultColToken">Token</th>
+                  <th data-i18n="vaultColType">Type</th>
+                  <th data-i18n="vaultColValue">Local Value (Browser RAM)</th>
                 </tr>
               </thead>
               <tbody id="vault-tbody"></tbody>
@@ -196,10 +196,10 @@
 
             <div id="checkout-partial-alert" class="alert-banner warn hidden"></div>
 
-            <div class="field-label">Unique Diversified Shielded Address (UFVK Watch-Only · Ironwood/Orchard):</div>
+            <div class="field-label" data-i18n="checkoutAddrLabel">Unique Diversified Shielded Address (UFVK Watch-Only · NU8 Ironwood):</div>
             <div class="mono-box" id="checkout-address"></div>
 
-            <div class="field-label">Encrypted ZIP-302 Memo & ZIP-321 Payment URI:</div>
+            <div class="field-label" data-i18n="checkoutUriLabel">Encrypted ZIP-302 Memo & ZIP-321 Payment URI:</div>
             <div class="mono-box" id="checkout-uri"></div>
 
             <div class="action-row">
@@ -208,11 +208,11 @@
               <button type="button" class="btn btn-secondary" id="btn-poll-now" data-i18n="checkChainBtn">Проверить блокчейн</button>
               <button type="button" class="btn btn-simulated" id="btn-simulate-pay" data-i18n="simulatePayBtn">SIMULATE PAYMENT</button>
             </div>
-
-            <div class="action-row" id="execute-row" style="margin-top: 14px;">
-              <button type="button" class="btn btn-emerald" id="btn-execute-ai" data-i18n="runAnalysisBtn"></button>
-            </div>
           </div>
+        </div>
+
+        <div class="action-row hidden" id="execute-row" style="margin-top: 10px;">
+          <button type="button" class="btn btn-emerald" id="btn-execute-ai" data-i18n="runAnalysisBtn"></button>
         </div>
       </section>
 
@@ -269,13 +269,13 @@
 
           <div class="split-grid" style="margin-top: 12px; margin-bottom: 0;">
             <div class="card" style="background: var(--bg-input);">
-              <div class="field-label">Instant Unlocked Replacement Bearer Voucher (Browser Secret):</div>
+              <div class="field-label" data-i18n="replacementLabel">Instant Unlocked Replacement Bearer Voucher (Browser Secret):</div>
               <div class="mono-box" id="refund-replacement-voucher" style="font-size: 0.95rem; color: var(--zec-gold-text); font-weight: 700;"></div>
               <button type="button" class="btn btn-emerald btn-sm" id="btn-use-replacement" data-i18n="useReplacementBtn"></button>
             </div>
 
             <div class="card" style="background: var(--bg-input);">
-              <div class="field-label">HMAC-SHA256 Signed Zcash Refund Ticket (Offline Settlement Queue):</div>
+              <div class="field-label" data-i18n="refundTicketLabel">HMAC-SHA256 Signed Zcash Refund Ticket (Offline Settlement Queue):</div>
               <div class="mono-box" id="refund-ticket-box"></div>
             </div>
           </div>
@@ -284,7 +284,7 @@
     </main>
 
     <!-- ==================== TAB 2: GROUP AID VOUCHERS ==================== -->
-    <section id="tab-aid" class="hidden">
+    <section id="tab-aid" class="hidden" role="tabpanel" aria-labelledby="tab-btn-aid">
       <div class="hero">
         <h1 data-i18n="aidTitle"></h1>
         <p data-i18n="aidSubtitle"></p>
@@ -319,15 +319,21 @@
           <h3 class="card-title" data-i18n="aidInvoiceTitle">3-Voucher Group Aid Pack Invoice</h3>
           <span class="pill" id="aid-order-status-pill">awaiting_payment</span>
         </div>
-        <div class="checkout-grid" id="checkout-body-grid">
-          <div class="qr-frame" id="aid-qr-box"></div>
+        <div class="checkout-grid" id="aid-checkout-body-grid">
+          <div class="qr-frame" id="aid-qr-box" aria-label="Aid Pack ZIP-321 QR code"></div>
           <div style="min-width: 0;">
             <div class="price-callout">
               <span class="price-zec" id="aid-price-zec"></span>
               <span class="price-fiat" id="aid-price-fiat"></span>
             </div>
+            <div class="field-label" data-i18n="checkoutAddrLabel">Unique Diversified Shielded Address:</div>
+            <div class="mono-box" id="aid-address-box"></div>
+            <div class="field-label" data-i18n="checkoutUriLabel">ZIP-321 Payment URI:</div>
             <div class="mono-box" id="aid-uri-box"></div>
             <div class="action-row">
+              <a id="btn-aid-open-wallet" class="btn btn-primary" href="#" data-i18n="openWalletBtn"></a>
+              <button type="button" class="btn btn-secondary" id="btn-aid-copy-uri" data-i18n="copyUriBtn"></button>
+              <button type="button" class="btn btn-secondary" id="btn-aid-poll-now" data-i18n="checkChainBtn"></button>
               <button type="button" class="btn btn-simulated" id="btn-aid-simulate" data-i18n="simulatePayBtn"></button>
               <button type="button" class="btn btn-emerald hidden" id="btn-aid-send-desk" data-i18n="aidSendToDeskBtn"></button>
             </div>
@@ -337,7 +343,7 @@
     </section>
 
     <!-- ==================== TAB 3: OVERPAY UNIT ECONOMICS & TREASURY ==================== -->
-    <section id="tab-econ" class="hidden">
+    <section id="tab-econ" class="hidden" role="tabpanel" aria-labelledby="tab-btn-econ">
       <div class="hero">
         <h1 data-i18n="econTitle"></h1>
         <p data-i18n="econSubtitle"></p>
@@ -380,7 +386,7 @@
                 <span data-i18n="simRefundLabel"></span>
                 <strong id="sim-refund-val" style="font-family: var(--font-mono); color: var(--zec-gold-text);">20%</strong>
               </label>
-              <input id="sim-refund-slider" type="range" min="0" max="95" value="20" style="width: 100%;" />
+              <input id="sim-refund-slider" type="range" min="0" max="99.5" step="0.5" value="20" style="width: 100%;" />
             </div>
 
             <div class="field-group">

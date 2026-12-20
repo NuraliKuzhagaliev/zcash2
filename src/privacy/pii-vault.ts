@@ -1,13 +1,13 @@
 /**
- * Client-Side & Shared Reversible PII Vault.
+ * Client-Side & Shared Reversible PII Vault (Zero-Dependency Browser + Node ES Module).
  *
- * Runs identically in the browser (ES module) and in Node.js tests/server defense-in-depth.
- * Replaces sensitive personal identifiers (Kazakhstan 12-digit IIN/BIN, IBANs, Luhn payment cards,
- * phone numbers, emails, RU/KZ/EN full names, and custom user-selected terms) with typed
- * deterministic placeholders (`{{IIN_1}}`, `{{PERSON_1}}`, etc.).
+ * Replaces sensitive personal identifiers (Kazakhstan 12-digit IIN/BIN incl. hyphen/space grouping,
+ * ISO 7064 Mod-97 validated IBANs in any country/casing, Luhn payment cards, international E.164 & local
+ * phone numbers, emails, RU/KZ/EN full names incl. initials & apostrophes, and custom user-selected terms)
+ * with typed deterministic placeholders (`{{IIN_1}}`, `{{PERSON_1}}`, etc.).
  *
- * The secret mapping table (`vaultMap`) stays strictly in browser RAM and is never transmitted
- * over HTTP or persisted to disk. When Overpay returns the drafted remedy containing placeholders,
+ * The secret mapping table (`entries`) stays strictly in browser RAM and is never transmitted over HTTP
+ * or persisted to disk. When Overpay returns the drafted remedy containing placeholders,
  * `rehydrateWithVault` restores the real values locally in the user's browser.
  */
 
@@ -51,11 +51,33 @@ export function isValidLuhnCard(digitsOnly: string): boolean {
 }
 
 /**
- * Checks whether a 12-digit number looks like a Kazakhstan IIN or BIN:
- * - First 6 digits encode YYMMDD (or YYMM + legal entity marker 4..6 in digit 5 for BIN)
- * - Optional Modulo-11 checksum check, with permissive date-prefix match so synthetic demo IINs
- *   with valid birth-date structure are ALSO caught reliably before leaving the browser.
+ * Validates standard or synthetic Kazakhstan 20-char (`KZ` + 18 chars) and international 15..34-char IBANs.
+ * Performs ISO 7064 Mod-97-10 checksum verification for non-KZ international IBANs (e.g. DE, GB, FR, NL)
+ * and accepts both Mod-97 valid and synthetic 20-char `KZ\d{2}[A-Z0-9]{16}` demo IBANs in upper or lower case.
  */
+export function isValidOrKazakhIban(rawCandidate: string): boolean {
+  const compact = rawCandidate.replace(/\s+/g, '').toUpperCase();
+  if (!/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(compact)) return false;
+  if (compact.startsWith('KZ') && compact.length === 20) return true;
+
+  // ISO 7064 Mod-97-10 check: move first 4 chars to end, map A..Z -> 10..35, compute mod 97 === 1
+  const rearranged = compact.slice(4) + compact.slice(0, 4);
+  let remainder = 0;
+  for (const ch of rearranged) {
+    const code = ch.charCodeAt(0);
+    if (code >= 48 && code <= 57) {
+      remainder = (remainder * 10 + (code - 48)) % 97;
+    } else if (code >= 65 && code <= 90) {
+      const val = code - 55; // 'A' (65) -> 10
+      remainder = (remainder * 100 + val) % 97;
+    } else {
+      return false;
+    }
+  }
+  return remainder === 1;
+}
+
+/** Checks whether a 12-digit string encodes a Kazakhstan IIN (YYMMDD...) or BIN (YYMM[4-6]...). */
 export function isLikelyKazakhIinOrBin(digits: string): boolean {
   if (!/^\d{12}$/.test(digits)) return false;
   const mm = Number(digits.slice(2, 4));
@@ -80,13 +102,14 @@ export function redactIntoVault(rawText: string, customTerms: string[] = []): Re
   };
 
   function allocateToken(category: PiiCategory, original: string): string {
-    const normalizedKey = `${category}::${original.trim()}`;
+    const cleaned = original.trim();
+    const normalizedKey = `${category}::${cleaned.toLowerCase()}`;
     const existing = valueToToken.get(normalizedKey);
     if (existing) return existing.token;
 
     counts[category] += 1;
     const token = `{{${category}_${counts[category]}}}`;
-    const entry: VaultEntry = { token, category, original: original.trim() };
+    const entry: VaultEntry = { token, category, original: cleaned };
     valueToToken.set(normalizedKey, entry);
     entries.push(entry);
     return token;
@@ -94,7 +117,7 @@ export function redactIntoVault(rawText: string, customTerms: string[] = []): Re
 
   let working = rawText;
 
-  // 1. User-supplied custom sensitive terms (employer, clinic, street address, judge name, etc.)
+  // 1. User-supplied custom sensitive terms (employer, clinic, street address, etc.)
   const sortedCustom = [...customTerms]
     .map((t) => t.trim())
     .filter((t) => t.length >= 2)
@@ -105,10 +128,10 @@ export function redactIntoVault(rawText: string, customTerms: string[] = []): Re
     working = working.replace(new RegExp(escaped, 'gi'), (match) => allocateToken('CUSTOM', match));
   }
 
-  // 2. IBANs (Kazakhstan KZ + 18 alphanumeric chars, or standard international IBANs)
+  // 2. IBANs (case-insensitive, spaced or compact 15..34 chars, KZ 20-char or ISO 7064 Mod-97 verified)
   working = working.replace(
-    /\b[A-Z]{2}\d{2}[A-Z0-9]{4}(?:\s?[A-Z0-9]{4}){3,7}\b/g,
-    (match) => allocateToken('IBAN', match),
+    /\b[A-Za-z]{2}\d{2}(?:[ \t]?[A-Za-z0-9]{2,4}){3,8}\b/g,
+    (match) => (isValidOrKazakhIban(match) ? allocateToken('IBAN', match) : match),
   );
 
   // 3. Email addresses
@@ -126,9 +149,9 @@ export function redactIntoVault(rawText: string, customTerms: string[] = []): Re
     return match;
   });
 
-  // 5. Kazakhstan 12-digit IIN / BIN (must run BEFORE phone numbers so 12 digits aren't misread as phones)
+  // 5. Kazakhstan 12-digit IIN / BIN (compact `940815301247`, hyphenated `940815-301247` / `940815-301-247`, or 4-4-4 spaced `9408 1530 1247`)
   working = working.replace(
-    /(?:(?<=(?:ИИН|ЖСН|БИН|БСН|IIN|BIN)\s*[:№#-]?\s*)\d{12}\b|\b\d{12}\b)/gi,
+    /\b(?:\d{12}|\d{6}-\d{6}|\d{6}-\d{3}-\d{3}|\d{4}[ \t]\d{4}[ \t]\d{4})\b/g,
     (match) => {
       const digits = match.replace(/\D/g, '');
       if (isLikelyKazakhIinOrBin(digits)) {
@@ -138,22 +161,34 @@ export function redactIntoVault(rawText: string, customTerms: string[] = []): Re
     },
   );
 
-  // 6. Phone numbers (+7 701 555 4821, 8 (707) 123-45-67, international +1 / +44 / +998 etc.)
+  // 6. International E.164 (`+7`, `+1`, `+44`, `+998`, etc. with horizontal spacing & 10..15 total digits)
+  //    plus local `8 (7xx) xxx-xx-xx` format. Uses `[ \t.-]` so it NEVER crosses newlines into numbered lists!
   working = working.replace(
-    /(?:\+\d{1,3}|(?<!\d)8)[\s.-]?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{2}[\s.-]?\d{2}\b/g,
-    (match) => allocateToken('PHONE', match),
+    /(?:\+\d{1,3}(?:[ \t.-]?\(?\d{1,4}\)?){2,5}|(?<!\d)8[ \t.-]?\(?\d{3}\)?[ \t.-]?\d{3}[ \t.-]?\d{2}[ \t.-]?\d{2})\b/g,
+    (match) => {
+      const digits = match.replace(/\D/g, '');
+      if (digits.length >= 10 && digits.length <= 15) {
+        return allocateToken('PHONE', match);
+      }
+      return match;
+    },
   );
 
-  // 7. Full Names (RU / KZ Cyrillic 3-part ФИО with -ов/-ев/-ин/-ұлы/-қызы/-улы/-кызы/-ович/-евич/-овна/-евна,
-  //    or explicit labels "ФИО:", "Аты-жөні:", "Заёмщик:", "Пациент:", "Работник:", "Debtor:", "Patient:", "Client:")
+  // 7A. Explicitly labeled Full Names in RU / KZ / EN (horizontal whitespace only so names never cross newlines!)
   working = working.replace(
-    /(?<=((?:ФИО|Аты-жөні|За[её]мщик|Должник|Пациент|Клиент|Работник|Сотрудник|Заявитель|Арендатор|Client|Patient|Borrower|Employee|Tenant)\s*[:—-]\s*))([А-ЯЁӘҒҚҢӨҰҮҺІA-Z][а-яёәғқңөұүһіa-z-]+(?:\s+[А-ЯЁӘҒҚҢӨҰҮҺІA-Z][а-яёәғқңөұүһіa-z-]+){1,2})/g,
+    /(?<=((?:ФИО|Аты-жөні|За[её]мщик|Должник|Пациент|Клиент|Работник|Сотрудник|Заявитель|Арендатор|Отправитель|Получатель|Full[ \t]+Name|Name|Client|Patient|Borrower|Debtor|Customer|Claimant|Applicant|Employee|Tenant)[ \t]*[:—-][ \t]*))((?:(?:Dr|Mr|Mrs|Ms|Prof)\.?[ \t]+)?[А-ЯЁӘҒҚҢӨҰҮҺІA-Z][а-яёәғқңөұүһіa-z'’-]+(?:[ \t]+(?:[А-ЯЁӘҒҚҢӨҰҮҺІA-Z]\.|[А-ЯЁӘҒҚҢӨҰҮҺІA-Z][а-яёәғқңөұүһіa-z'’-]+)){1,3})/gi,
     (_full, _prefix, personName: string) => allocateToken('PERSON', personName),
   );
 
-  // Unlabeled Slavic / Kazakh patronymic 3-word names (e.g. "Ахметов Данияр Серикович", "Нұрпейісова Айгерім Болатқызы")
+  // 7B. Salutations in EN / RU / KZ (`Dear John Smith`, `Уважаемый Данияр Серикович`, `Құрметті Айгерім Болатқызы`)
   working = working.replace(
-    /\b([А-ЯЁӘҒҚҢӨҰҮҺІ][а-яёәғқңөұүһі-]{2,}\s+[А-ЯЁӘҒҚҢӨҰҮҺІ][а-яёәғқңөұүһі-]{2,}\s+[А-ЯЁӘҒҚҢӨҰҮҺІ][а-яёәғқңөұүһі-]+(?:ович|евич|ич|овна|евна|ична|ұлы|қызы|улы|кызы))\b/g,
+    /(?<=((?:Dear|Уважаем(?:ый|ая)|Құрметті)[ \t]+))([А-ЯЁӘҒҚҢӨҰҮҺІA-Z][а-яёәғқңөұүһіa-z'’-]+(?:[ \t]+(?:[А-ЯЁӘҒҚҢӨҰҮҺІA-Z]\.|[А-ЯЁӘҒҚҢӨҰҮҺІA-Z][а-яёәғқңөұүһіa-z'’-]+)){1,2})/g,
+    (_full, _prefix, personName: string) => allocateToken('PERSON', personName),
+  );
+
+  // 7C. Unlabeled Slavic / Kazakh patronymic 3-word names (e.g. "Ахметов Данияр Серикович", "Нұрпейісова Айгерім Болатқызы")
+  working = working.replace(
+    /\b([А-ЯЁӘҒҚҢӨҰҮҺІ][а-яёәғқңөұүһі'’-]{2,}[ \t]+[А-ЯЁӘҒҚҢӨҰҮҺІ][а-яёәғқңөұүһі'’-]{2,}[ \t]+[А-ЯЁӘҒҚҢӨҰҮҺІ][а-яёәғқңөұүһі'’-]+(?:ович|евич|ич|овна|евна|ична|ұлы|қызы|улы|кызы))\b/g,
     (match) => allocateToken('PERSON', match),
   );
 
@@ -175,30 +210,27 @@ export function rehydrateWithVault(templateText: string, entries: readonly Vault
 }
 
 /**
- * Server-side defense-in-depth check: detects if unredacted secrets (seed phrases, Zcash private/viewing keys,
- * Luhn cards, or raw Kazakh IINs) slipped past a direct API caller bypassing the browser UI, and scrubs them
- * before forwarding anything to Overpay.
+ * Browser-safe secret & PII scrubber (used both standalone and inside `scrubServerPayloadWithBip39` on the server).
  */
 export function scrubResidualServerSecrets(input: string): { cleanText: string; scrubbedCount: number } {
   let scrubbedCount = 0;
   let cleanText = input;
 
-  // Zcash spending keys & viewing keys — never forward to any LLM
+  // Zcash Unified Spending Keys (`usecret1...`, `usecrettest1...`), Sapling extended keys, and Full/Incoming Viewing Keys
   cleanText = cleanText.replace(
-    /\b(?:secret-extended-key-\w+|uview(?:test)?1[a-z0-9]{30,}|zxviews?[a-z0-9]{30,})\b/gi,
+    /\b(?:usecret(?:test)?1[a-z0-9]{30,}|secret-extended-key-[a-z0-9]+|zsecret1[a-z0-9]{30,}|uview(?:test)?1[a-z0-9]{30,}|uivk(?:test)?1[a-z0-9]{30,}|zxviews?[a-z0-9]{30,})\b/gi,
     () => {
       scrubbedCount += 1;
       return '{{ZCASH_KEY_SCRUBBED}}';
     },
   );
 
-  // API Bearer / sk- keys
+  // API Bearer / sk- / ghp_ tokens
   cleanText = cleanText.replace(/\b(?:sk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,})\b/g, () => {
     scrubbedCount += 1;
     return '{{SECRET_KEY_SCRUBBED}}';
   });
 
-  // Residual cards / IINs / IBANs / emails if called via raw curl instead of browser UI
   const pass = redactIntoVault(cleanText);
   scrubbedCount += pass.totalRedacted;
   return { cleanText: pass.redactedText, scrubbedCount };

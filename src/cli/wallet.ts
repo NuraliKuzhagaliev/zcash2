@@ -36,7 +36,7 @@ function loadCustomerWalletFile(): StoredTestWallet {
 async function main(): Promise<void> {
   const [cmd = 'status', arg1] = process.argv.slice(2);
   const stored = loadCustomerWalletFile();
-  const light = await openLightClient(LIGHTWALLETD_URL, 'testnet');
+  const light = await openLightClient(LIGHTWALLETD_URL, 'testnet', { channelIdleMs: 0 });
   const tip = await queryChainTip(light);
 
   const wallet = await createWalletClient({

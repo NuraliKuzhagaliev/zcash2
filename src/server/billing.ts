@@ -1,6 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import type { ChainScanSnapshot, WatchOnlyScanner } from '../zcash/watcher.ts';
-import { buildZip321Uri, isShieldedAddress, ZATOSHIS_PER_ZEC } from '../zcash/zip321.ts';
+import {
+  buildZip321Uri,
+  hasShieldedAddressPrefix,
+  validateShieldedZcashAddress,
+} from '../zcash/zip321.ts';
 import type { CaseCategory, OrderKind, OrderRecord, OverruleStore, UiLanguage } from './store.ts';
 
 export interface ExchangeRates {
@@ -30,8 +34,6 @@ export function quoteUsdCentsToZatoshis(
   const centsBig = BigInt(Math.round(usdCents));
   const scaleMicro = BigInt(Math.round(testnetScale * 1_000_000));
   const rateMicroUsd = BigInt(Math.round(zecUsdRate * 1_000_000));
-  // Effective USD = (centsBig / 100) * (scaleMicro / 1e6); Zatoshis = Effective USD * 1e8 / (rateMicroUsd / 1e6)
-  // Canceling 1e6 and 100 into 1e8 cleanly: zatoshis = (centsBig * scaleMicro * 1_000_000n) / rateMicroUsd
   const numerator = centsBig * scaleMicro * 1_000_000n;
   const denominator = rateMicroUsd;
   const exactZats = (numerator + denominator - 1n) / denominator;
@@ -93,9 +95,14 @@ export class BillingReconciler {
     ttlSeconds?: number;
   }): Promise<{ order: OrderRecord; zip321Uri: string; remainingDueZatoshis: bigint }> {
     if (params.refundShieldedAddress) {
-      if (!isShieldedAddress(params.refundShieldedAddress, this.#scanner.network)) {
+      const check = await validateShieldedZcashAddress(
+        params.refundShieldedAddress,
+        this.#scanner.network,
+        true,
+      );
+      if (!check.valid) {
         throw new Error(
-          `Refund address must be a shielded ${this.#scanner.network} address (transparent addresses rejected to protect privacy)`,
+          `Invalid shielded ${this.#scanner.network} refund address: ${check.reason ?? 'checksum or receiver check failed'}`,
         );
       }
     }
@@ -138,13 +145,17 @@ export class BillingReconciler {
 
   /**
    * Builds a strict single-recipient ZIP-321 URI.
-   * For partially paid (underpaid) orders, automatically requests ONLY the exact remaining due zatoshis!
+   * - For partially paid orders: requests ONLY the exact remaining due zatoshis (`price - received`).
+   * - Once `received >= price`: sets `amount=0` so an already-paid URI never requests a duplicate full payment!
    */
   buildOrderPaymentUri(order: OrderRecord): string {
+    if (!hasShieldedAddressPrefix(order.shieldedAddress, this.#scanner.network)) {
+      return '';
+    }
     const due =
-      order.receivedZatoshis < order.priceZatoshis
-        ? order.priceZatoshis - order.receivedZatoshis
-        : order.priceZatoshis;
+      order.receivedZatoshis >= order.priceZatoshis
+        ? 0n
+        : order.priceZatoshis - order.receivedZatoshis;
     return buildZip321Uri({
       address: order.shieldedAddress,
       amountZatoshis: due,
@@ -155,7 +166,11 @@ export class BillingReconciler {
   }
 
   buildRefundZip321Uri(orderId: string, refundZatoshis: bigint, destinationAddress: string | null): string | null {
-    if (!destinationAddress || !isShieldedAddress(destinationAddress, this.#scanner.network)) {
+    if (
+      refundZatoshis <= 0n ||
+      !destinationAddress ||
+      !hasShieldedAddressPrefix(destinationAddress, this.#scanner.network)
+    ) {
       return null;
     }
     return buildZip321Uri({
@@ -167,25 +182,31 @@ export class BillingReconciler {
     });
   }
 
-  /** Runs a live scan on the watch-only wallet and reconciles all outputs & potential chain reorgs. */
   async pollAndReconcile(): Promise<ReconciliationReport> {
     const snapshot = await this.#scanner.scanIncoming();
     return this.reconcileSnapshot(snapshot);
   }
 
   /**
-   * Pure deterministic snapshot reconciler (used both by live `pollAndReconcile` and by adversarial reorg/replay tests).
-   * Matches incoming outputs by:
-   *  1. Exact diversified per-order shielded Unified Address + matching memo (`diversified_address_and_memo`)
-   *  2. Exact diversified per-order shielded Unified Address even when memo was stripped (`unstoppable-wallet-android#10080`)
-   *  3. Exact encrypted memo tag `OVERRULE:<orderId>` fallback (if payer reused default merchant address)
+   * Pure deterministic snapshot reconciler:
+   * - Detects BOTH height regressions (`tip < prevTip`) AND equal-height block-hash reorgs (`tip === prevTip && hash !== prevHash`).
+   * - Matches incoming outputs by diversified per-order shielded Unified Address (even if memo was stripped!) or encrypted memo tag.
    */
   reconcileSnapshot(snapshot: ChainScanSnapshot): ReconciliationReport {
-    const prevTip = this.#store.getLastChainTip();
-    const reorgByHeight = prevTip > 0 && snapshot.chainTipHeight < prevTip;
-    this.#store.setLastChainTip(snapshot.chainTipHeight);
+    this.#store.expireStaleOrders();
 
-    const watchableOrders = this.#store.listWatchableOrders();
+    const prev = this.#store.getLastChainCheckpoint();
+    const reorgByHeight = prev.height > 0 && snapshot.chainTipHeight < prev.height;
+    const reorgByEqualHeightHash =
+      prev.height > 0 &&
+      snapshot.chainTipHeight === prev.height &&
+      prev.hash !== null &&
+      snapshot.chainTipHash !== null &&
+      snapshot.chainTipHash !== prev.hash;
+
+    this.#store.setLastChainCheckpoint(snapshot.chainTipHeight, snapshot.chainTipHash);
+
+    const watchableOrders = this.#store.listWatchableOrders(500);
     const byAddress = new Map<string, OrderRecord>();
     const byMemo = new Map<string, OrderRecord>();
     for (const o of watchableOrders) {
@@ -234,7 +255,7 @@ export class BillingReconciler {
         orderId: matchedOrder.orderId,
         recipientAddress: out.address,
         amountZatoshis: out.amountZatoshis,
-        memoText: out.memoText,
+        protocolMemoTag: memoMatch ? matchedOrder.expectedMemo : null,
         matchedBy,
         minedHeight: out.minedHeight,
         confirmations: out.confirmations,
@@ -250,10 +271,14 @@ export class BillingReconciler {
       touchedOrders.add(matchedOrder.orderId);
     }
 
-    // Reorg / Orphan Detection: check if any previously observed chain payment disappeared from wallet history!
     let orphanedByReorg = 0;
-    if (this.#scanner.mode === 'live-lightwalletd' || snapshot.outputs.length > 0 || reorgByHeight) {
-      const priorChainPayments = this.#store.listAllConfirmedChainPayments();
+    if (
+      this.#scanner.mode === 'live-lightwalletd' ||
+      snapshot.outputs.length > 0 ||
+      reorgByHeight ||
+      reorgByEqualHeightHash
+    ) {
+      const priorChainPayments = this.#store.listAllActiveChainPayments();
       for (const prior of priorChainPayments) {
         const key = `${prior.txid}:${prior.outputIndex}`;
         if (!seenKeysInSnapshot.has(key)) {
@@ -265,14 +290,14 @@ export class BillingReconciler {
     }
 
     for (const orderId of touchedOrders) {
-      this.#store.recalculateOrderSettlement(orderId, (excess, dest) =>
-        this.buildRefundZip321Uri(orderId, excess, dest),
+      this.#store.recalculateOrderSettlement(orderId, (amount, dest) =>
+        this.buildRefundZip321Uri(orderId, amount, dest),
       );
     }
 
     return {
       chainTipHeight: snapshot.chainTipHeight,
-      reorgDetected: reorgByHeight || orphanedByReorg > 0,
+      reorgDetected: reorgByHeight || reorgByEqualHeightHash || orphanedByReorg > 0,
       matchedOutputs,
       rejectedReplays,
       orphanedByReorg,

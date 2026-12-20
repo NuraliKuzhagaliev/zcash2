@@ -16,6 +16,12 @@ const WIRE_64BIT = 1;
 const WIRE_LENGTH_DELIMITED = 2;
 const WIRE_32BIT = 5;
 
+function pushSlice(target: number[], src: Uint8Array, start: number, end: number): void {
+  for (let i = start; i < end; i += 1) {
+    target.push(src[i]!);
+  }
+}
+
 function readVarint(buf: Uint8Array, offset: number): { value: number; next: number } {
   let result = 0;
   let shift = 0;
@@ -47,56 +53,69 @@ function encodeVarint(num: number): number[] {
 }
 
 export function normalizeLightdInfoProtocol(payload: Uint8Array): Uint8Array {
-  const out: number[] = [];
-  let cursor = 0;
+  try {
+    const out: number[] = [];
+    let cursor = 0;
 
-  while (cursor < payload.length) {
-    const fieldStart = cursor;
-    const tagInfo = readVarint(payload, cursor);
-    cursor = tagInfo.next;
-    const fieldNumber = Math.floor(tagInfo.value / 8);
-    const wireType = tagInfo.value & 0x07;
+    while (cursor < payload.length) {
+      const fieldStart = cursor;
+      const tagInfo = readVarint(payload, cursor);
+      cursor = tagInfo.next;
+      const fieldNumber = Math.floor(tagInfo.value / 8);
+      const wireType = tagInfo.value & 0x07;
 
-    if (wireType === WIRE_VARINT) {
-      const skipped = readVarint(payload, cursor);
-      cursor = skipped.next;
-      out.push(...payload.subarray(fieldStart, cursor));
-    } else if (wireType === WIRE_64BIT) {
-      cursor += 8;
-      out.push(...payload.subarray(fieldStart, cursor));
-    } else if (wireType === WIRE_32BIT) {
-      cursor += 4;
-      out.push(...payload.subarray(fieldStart, cursor));
-    } else if (wireType === WIRE_LENGTH_DELIMITED) {
-      const lenInfo = readVarint(payload, cursor);
-      const valStart = lenInfo.next;
-      const valEnd = valStart + lenInfo.value;
-      cursor = valEnd;
+      if (wireType === WIRE_VARINT) {
+        const skipped = readVarint(payload, cursor);
+        cursor = skipped.next;
+        pushSlice(out, payload, fieldStart, cursor);
+      } else if (wireType === WIRE_64BIT) {
+        if (cursor + 8 > payload.length) return payload;
+        cursor += 8;
+        pushSlice(out, payload, fieldStart, cursor);
+      } else if (wireType === WIRE_32BIT) {
+        if (cursor + 4 > payload.length) return payload;
+        cursor += 4;
+        pushSlice(out, payload, fieldStart, cursor);
+      } else if (wireType === WIRE_LENGTH_DELIMITED) {
+        const lenInfo = readVarint(payload, cursor);
+        const valStart = lenInfo.next;
+        const valEnd = valStart + lenInfo.value;
+        if (lenInfo.value < 0 || valEnd > payload.length) return payload;
+        cursor = valEnd;
 
-      if (fieldNumber === LIGHTD_PROTOCOL_VERSION_FIELD) {
-        const versionStr = new TextDecoder().decode(payload.subarray(valStart, valEnd));
-        if (versionStr === 'v0.7.0') {
-          const replacement = new TextEncoder().encode('v0.6.0');
-          const tag = LIGHTD_PROTOCOL_VERSION_FIELD * 8 + WIRE_LENGTH_DELIMITED;
-          out.push(...encodeVarint(tag), ...encodeVarint(replacement.length), ...replacement);
-          continue;
+        if (fieldNumber === LIGHTD_PROTOCOL_VERSION_FIELD) {
+          const versionStr = new TextDecoder().decode(payload.subarray(valStart, valEnd));
+          if (versionStr === 'v0.7.0') {
+            const replacement = new TextEncoder().encode('v0.6.0');
+            const tag = LIGHTD_PROTOCOL_VERSION_FIELD * 8 + WIRE_LENGTH_DELIMITED;
+            const tagBytes = encodeVarint(tag);
+            const lenBytes = encodeVarint(replacement.length);
+            for (const b of tagBytes) out.push(b);
+            for (const b of lenBytes) out.push(b);
+            pushSlice(out, replacement, 0, replacement.length);
+            continue;
+          }
         }
+        pushSlice(out, payload, fieldStart, valEnd);
+      } else {
+        return payload;
       }
-      out.push(...payload.subarray(fieldStart, valEnd));
-    } else {
-      // Unknown wire type; return unmodified payload safely
-      return payload;
     }
-  }
 
-  return Uint8Array.from(out);
+    return Uint8Array.from(out);
+  } catch {
+    return payload;
+  }
 }
 
-export function createCompatibleLightTransport(endpointUrl: string): CustomLightTransport {
+export function createCompatibleLightTransport(
+  endpointUrl: string,
+  options?: { channelIdleMs?: number; timeoutMs?: number },
+): CustomLightTransport {
   const base = createGrpcNodeTransport(endpointUrl, {
     sourceId: new URL(endpointUrl).host,
-    timeoutMs: 30_000,
-    channelIdleMs: 60_000,
+    timeoutMs: options?.timeoutMs ?? 30_000,
+    channelIdleMs: options?.channelIdleMs ?? 15_000,
   });
 
   return {

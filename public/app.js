@@ -17,6 +17,7 @@ const state = {
   aidCandidates: [],
   activeAidOrder: null,
   pollTimer: null,
+  aidPollTimer: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -30,7 +31,8 @@ function escapeHtml(str) {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 async function sha256HexBrowser(text) {
@@ -41,15 +43,25 @@ async function sha256HexBrowser(text) {
     .join('');
 }
 
+/**
+ * Generates a 130-bit (26 * 5 bits) cryptographically random base-32 bearer code via Web Crypto (`>= 128-bit` security).
+ * `byte & 31` maps uniformly over the 32-character Crockford-style alphabet with zero modulo bias.
+ */
 function generateBearerCode(prefix = 'OVR') {
-  const rand = new Uint8Array(16);
+  const rand = new Uint8Array(26);
   crypto.getRandomValues(rand);
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   let chars = '';
   for (const byte of rand) {
-    chars += alphabet[byte % alphabet.length];
+    chars += alphabet[byte & 31];
   }
-  return `${prefix}-${chars.slice(0, 4)}-${chars.slice(4, 8)}-${chars.slice(8, 12)}-${chars.slice(12, 16)}`;
+  return `${prefix}-${chars.slice(0, 5)}-${chars.slice(5, 10)}-${chars.slice(10, 15)}-${chars.slice(15, 20)}-${chars.slice(20, 26)}`;
+}
+
+function getPresetCustomTerms(preset, lang) {
+  if (!preset || !preset.customTerms) return [];
+  if (Array.isArray(preset.customTerms)) return preset.customTerms;
+  return preset.customTerms[lang] || preset.customTerms.en || [];
 }
 
 function applyTranslations() {
@@ -68,6 +80,9 @@ function applyTranslations() {
   renderPresets();
   updatePrivacyXray();
   updateBreakEvenSimulator();
+  if (state.activeOrder) {
+    renderOutcomeResult();
+  }
 }
 
 function switchTab(tabName) {
@@ -94,7 +109,7 @@ function renderTopStatus() {
     zecBadge.textContent = `Zcash Watch-Only LIVE (Tip #${b.chainTipHeight.toLocaleString()})`;
     zecBadge.className = 'pill live';
   } else {
-    zecBadge.textContent = 'Zcash Watch-Only (Offline Derivation)';
+    zecBadge.textContent = 'Zcash Watch-Only (ZIP-316 Offline Derivation)';
     zecBadge.className = 'pill gold';
   }
 
@@ -186,7 +201,7 @@ function loadPreset(preset) {
   state.selectedPresetId = preset.id;
   $('case-category').value = preset.category;
   $('raw-doc-input').value = preset.rawText[state.lang] || preset.rawText.en;
-  $('custom-mask-input').value = (preset.customTerms || []).join(', ');
+  $('custom-mask-input').value = getPresetCustomTerms(preset, state.lang).join(', ');
   renderPresets();
   updatePrivacyXray();
 }
@@ -218,7 +233,6 @@ function updatePrivacyXray() {
   state.redactedText = res.redactedText;
   state.vaultEntries = res.entries;
 
-  // Highlight {{CATEGORY_N}} tokens visually inside X-Ray box
   const highlighted = escapeHtml(res.redactedText).replace(
     /\{\{([A-Z]+_\d+)\}\}/g,
     '<span class="pii-token">{{$1}}</span>',
@@ -269,7 +283,7 @@ async function createSingleCaseZcashInvoice() {
     return;
   }
 
-  // Generate a blind 128-bit replacement voucher secret in browser RAM in case Outcome Guarantee triggers a refund!
+  // Generate a blind 130-bit replacement voucher secret in browser RAM in case Outcome Guarantee triggers a voucher refund
   const replacementSecret = generateBearerCode('OVR');
   const replacementHash = await sha256HexBrowser(replacementSecret);
   state.pendingReplacementSecret = replacementSecret;
@@ -374,13 +388,18 @@ function renderActiveCheckout() {
 
   $('checkout-address').textContent = ord.shieldedAddress;
   $('checkout-uri').textContent = ord.zip321Uri;
-  $('btn-open-wallet').href = ord.zip321Uri;
+  $('btn-open-wallet').href = ord.zip321Uri || '#';
 
   const pills = $('checkout-status-pills');
   pills.innerHTML = '';
   const statusPill = document.createElement('span');
   statusPill.className =
-    'pill ' + (ord.status === 'paid' || ord.status === 'completed' ? 'live' : ord.status === 'partially_paid' ? 'simulated' : 'gold');
+    'pill ' +
+    (ord.status === 'paid' || ord.status === 'completed'
+      ? 'live'
+      : ord.status === 'partially_paid' || ord.status === 'seen_unconfirmed'
+        ? 'simulated'
+        : 'gold');
   statusPill.textContent = `Status: ${ord.status.toUpperCase()}`;
   pills.appendChild(statusPill);
 
@@ -402,6 +421,9 @@ function renderActiveCheckout() {
   if (ord.status === 'partially_paid') {
     partialBox.textContent = `Partial payment received (${ord.receivedZec} TAZ of ${ord.priceZec} TAZ). The QR code above has updated automatically to request ONLY the remaining ${ord.dueZec} TAZ.`;
     partialBox.classList.remove('hidden');
+  } else if (ord.status === 'seen_unconfirmed') {
+    partialBox.textContent = `Shielded transaction detected on Zcash Testnet! Waiting for required block confirmations...`;
+    partialBox.classList.remove('hidden');
   } else {
     partialBox.classList.add('hidden');
   }
@@ -411,9 +433,14 @@ function renderActiveCheckout() {
     !state.bootstrap?.judgeMode || (ord.status !== 'awaiting_payment' && ord.status !== 'partially_paid'),
   );
   $('execute-row').classList.toggle('hidden', ord.status !== 'paid');
-  // Auto-collapse QR grid once terminal fulfilled/refunded to prevent accidental double-payment
-  const terminalDone = ord.status === 'completed' || ord.status === 'refunded_no_finding';
-  $('checkout-body-grid').classList.toggle('hidden', terminalDone);
+
+  // Collapse QR & payment request controls immediately once paid/processing/completed/refunded to prevent double payment!
+  const hideQrControls =
+    ord.status === 'paid' ||
+    ord.status === 'processing' ||
+    ord.status === 'completed' ||
+    ord.status === 'refunded_no_finding';
+  $('checkout-body-grid').classList.toggle('hidden', hideQrControls);
 }
 
 function startOrderPolling() {
@@ -426,7 +453,7 @@ function startOrderPolling() {
 async function pollOrderOnce(force = false) {
   if (!state.activeOrder) return;
   const st = state.activeOrder.status;
-  if (st !== 'awaiting_payment' && st !== 'seen_mempool' && st !== 'partially_paid') {
+  if (st !== 'awaiting_payment' && st !== 'seen_unconfirmed' && st !== 'partially_paid') {
     if (state.pollTimer) clearInterval(state.pollTimer);
     return;
   }
@@ -506,7 +533,7 @@ async function executeOrderAnalysis(orderId) {
 function renderOutcomeResult() {
   const ord = state.activeOrder;
   const rep = state.activeReport;
-  if (!ord) return;
+  if (!ord || (ord.status !== 'completed' && ord.status !== 'refunded_no_finding')) return;
 
   const sec = $('result-section');
   sec.classList.remove('hidden');
@@ -520,7 +547,7 @@ function renderOutcomeResult() {
   $('result-sim-payment-badge').classList.toggle('hidden', !ord.isSimulatedPayment);
 
   $('result-cost-receipt').textContent =
-    `Overpay Hold: ${(ord.authorizedCents / 100).toFixed(2)} USD → Captured: $${(ord.capturedCents / 100).toFixed(4)} → Released: $${(ord.releasedCents / 100).toFixed(4)}`;
+    `Overpay Hold: $${(ord.authorizedCents / 100).toFixed(2)} → Captured: $${(ord.capturedCents / 100).toFixed(4)} → Released: $${(ord.releasedCents / 100).toFixed(4)}`;
 
   $('result-summary').textContent = rep?.caseSummary ?? 'Order processed.';
   const auditBox = $('result-auditor-note');
@@ -553,8 +580,20 @@ function renderOutcomeResult() {
     $('steps-list').innerHTML = (rep.actionSteps || []).map((s) => `<li style="margin-bottom: 6px;">${escapeHtml(s)}</li>`).join('');
     renderDocumentPreview();
   } else {
-    $('refund-replacement-voucher').textContent =
-      state.pendingReplacementSecret || 'Replacement voucher unlocked (hash committed at order creation)';
+    const hasReplacement = Boolean(ord.refundTicket?.replacementVoucherActivated);
+    const hasZecPayout = ord.refundTicket && BigInt(ord.refundTicket.refundZatoshis || '0') > 0n;
+
+    if (hasReplacement && state.pendingReplacementSecret) {
+      $('refund-replacement-voucher').textContent = state.pendingReplacementSecret;
+      $('btn-use-replacement').classList.remove('hidden');
+    } else if (hasZecPayout) {
+      $('refund-replacement-voucher').textContent = t('refundZecOnlyNotice');
+      $('btn-use-replacement').classList.add('hidden');
+    } else {
+      $('refund-replacement-voucher').textContent = t('refundHopCapNotice');
+      $('btn-use-replacement').classList.add('hidden');
+    }
+
     $('refund-ticket-box').textContent = ord.refundTicket
       ? JSON.stringify(ord.refundTicket, null, 2)
       : 'Voucher-only refund completed.';
@@ -572,7 +611,27 @@ function renderDocumentPreview() {
 }
 
 /* ==================== TAB 2: GROUP AID VOUCHERS ==================== */
+function isAidOrderPendingPayment() {
+  const ord = state.activeAidOrder;
+  return Boolean(
+    ord &&
+      (ord.status === 'awaiting_payment' ||
+        ord.status === 'seen_unconfirmed' ||
+        ord.status === 'partially_paid'),
+  );
+}
+
 async function regenerateAidCandidates() {
+  // Guard against wiping bearer secrets while a live Zcash Aid Pack payment is in flight!
+  if (isAidOrderPendingPayment()) return;
+
+  if (state.aidPollTimer) {
+    clearInterval(state.aidPollTimer);
+    state.aidPollTimer = null;
+  }
+  state.activeAidOrder = null;
+  $('aid-checkout-box').classList.add('hidden');
+
   const items = [];
   for (let i = 0; i < 3; i += 1) {
     const code = generateBearerCode('OVR');
@@ -591,6 +650,9 @@ async function regenerateAidCandidates() {
   $('aid-hashes-list').innerHTML = items
     .map((it, idx) => `<div class="mono-box">#${idx + 1} SHA-256: ${escapeHtml(it.hash)}</div>`)
     .join('');
+
+  $('btn-aid-regen').disabled = false;
+  $('btn-aid-mint').disabled = false;
 }
 
 async function mintAidPackOrder() {
@@ -612,10 +674,14 @@ async function mintAidPackOrder() {
       }),
     });
     const data = await res.json();
-    if (!res.ok) return;
+    if (!res.ok) {
+      btn.disabled = false;
+      return;
+    }
     state.activeAidOrder = data.order;
     renderAidPackCheckout();
-  } finally {
+    startAidOrderPolling();
+  } catch {
     btn.disabled = false;
   }
 }
@@ -625,9 +691,12 @@ function renderAidPackCheckout() {
   if (!ord) return;
   $('aid-checkout-box').classList.remove('hidden');
   if (ord.qrSvg) $('aid-qr-box').innerHTML = ord.qrSvg;
-  $('aid-price-zec').textContent = `${ord.priceZec} TAZ`;
+  const dueText = ord.status === 'partially_paid' ? `${ord.dueZec} TAZ remaining` : `${ord.priceZec} TAZ`;
+  $('aid-price-zec').textContent = dueText;
   $('aid-price-fiat').textContent = `(List ${ord.priceUsdFormatted} / ~${ord.priceKzt} ₸ for 3 unlinkable passes)`;
+  $('aid-address-box').textContent = ord.shieldedAddress;
   $('aid-uri-box').textContent = ord.zip321Uri;
+  $('btn-aid-open-wallet').href = ord.zip321Uri || '#';
 
   const activated = ord.status === 'completed' || ord.status === 'paid';
   const pill = $('aid-order-status-pill');
@@ -638,8 +707,46 @@ function renderAidPackCheckout() {
     : ord.status.toUpperCase();
   pill.className = 'pill ' + (activated ? (ord.isSimulatedPayment ? 'simulated' : 'live') : 'gold');
 
+  // Lock regeneration while payment is pending so bearer codes cannot be accidentally lost!
+  $('btn-aid-regen').disabled = isAidOrderPendingPayment();
+  $('btn-aid-mint').disabled = isAidOrderPendingPayment() || activated;
+
+  $('btn-aid-open-wallet').classList.toggle('hidden', activated);
+  $('btn-aid-copy-uri').classList.toggle('hidden', activated);
+  $('btn-aid-poll-now').classList.toggle('hidden', activated);
   $('btn-aid-simulate').classList.toggle('hidden', activated || !state.bootstrap?.judgeMode);
   $('btn-aid-send-desk').classList.toggle('hidden', !activated);
+  $('aid-qr-box').classList.toggle('hidden', activated);
+}
+
+function startAidOrderPolling() {
+  if (state.aidPollTimer) clearInterval(state.aidPollTimer);
+  state.aidPollTimer = setInterval(() => {
+    void pollAidOrderOnce(false);
+  }, 6000);
+}
+
+async function pollAidOrderOnce(force = false) {
+  if (!state.activeAidOrder) return;
+  const st = state.activeAidOrder.status;
+  if (st !== 'awaiting_payment' && st !== 'seen_unconfirmed' && st !== 'partially_paid') {
+    if (state.aidPollTimer) clearInterval(state.aidPollTimer);
+    return;
+  }
+  try {
+    const res = await fetch(
+      `/api/orders/${encodeURIComponent(state.activeAidOrder.orderId)}${force ? '?force=1' : ''}`,
+    );
+    if (!res.ok) return;
+    const data = await res.json();
+    state.activeAidOrder = data.order;
+    renderAidPackCheckout();
+    if (data.order.status === 'completed' || data.order.status === 'paid') {
+      if (state.aidPollTimer) clearInterval(state.aidPollTimer);
+    }
+  } catch {
+    // Keep polling quietly
+  }
 }
 
 /* ==================== TAB 3: UNIT ECONOMICS & SIMULATOR ==================== */
@@ -652,7 +759,7 @@ async function refreshEconomics() {
 
     $('kpi-revenue').textContent = `$${(s.keptRevenueCents / 100).toFixed(2)}`;
     $('kpi-revenue-sub').textContent =
-      `Gross $${(s.grossRevenueCents / 100).toFixed(2)} − Refunded $${(s.refundedRevenueCents / 100).toFixed(2)} (${s.completedCases} won, ${s.refundedCases} refunded)`;
+      `Gross $${(s.grossRevenueCents / 100).toFixed(2)} − Refunded $${(s.refundedRevenueCents / 100).toFixed(2)} (${s.completedCases} won, ${s.refundedCases} refunded · ${s.liveZcashOrdersCount} live ZEC)`;
 
     $('kpi-aicost').textContent = `$${(s.totalInferenceCapturedCents / 100).toFixed(4)}`;
     $('kpi-aicost-sub').textContent =
@@ -704,11 +811,17 @@ function updateBreakEvenSimulator() {
   $('sim-price-val').textContent = `$${(priceCents / 100).toFixed(2)}`;
 
   const models = state.bootstrap.overpayRateCard.models;
-  const m = models.find((x) => x.key === modelKey) || models[0];
-  if (!m) return;
+  const drafter = models.find((x) => x.key === modelKey) || models[0];
+  const auditor = models.find((x) => x.key === 'anthropic/claude-haiku-4.5') || drafter;
+  if (!drafter || !auditor) return;
 
-  // Typical 2-pass case: ~3,200 input tokens + ~1,450 output tokens across Pass 1 + Pass 2
-  const estCostCents = (3200 / 1_000_000) * m.inputCentsPerMtok + (1450 / 1_000_000) * m.outputCentsPerMtok;
+  // Accurate 2-model cost: Pass 1 Drafter (~1,950 in + ~1,050 out) + Pass 2 Skeptical Auditor (~1,250 in + ~400 out)
+  const pass1Cents =
+    (1950 / 1_000_000) * drafter.inputCentsPerMtok + (1050 / 1_000_000) * drafter.outputCentsPerMtok;
+  const pass2Cents =
+    (1250 / 1_000_000) * auditor.inputCentsPerMtok + (400 / 1_000_000) * auditor.outputCentsPerMtok;
+  const estCostCents = pass1Cents + pass2Cents;
+
   const expectedKeptCents = priceCents * (1 - refundPct / 100);
   const netProfitCents = expectedKeptCents - estCostCents;
   const marginPct = expectedKeptCents > 0 ? (netProfitCents / expectedKeptCents) * 100 : -100;
@@ -717,14 +830,14 @@ function updateBreakEvenSimulator() {
 
   $('sim-output-card').innerHTML = `
     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
-      <strong>2-Pass Unit Economics Forecast</strong>
-      <span class="pill ${profitable ? 'live' : 'danger'}">${profitable ? 'PROFITABLE' : 'NET LOSS'}</span>
+      <strong>${escapeHtml(t('simForecastTitle'))}</strong>
+      <span class="pill ${profitable ? 'live' : 'danger'}">${escapeHtml(profitable ? t('simProfitable') : t('simNetLoss'))}</span>
     </div>
     <div style="font-family: var(--font-mono); font-size: 0.82rem; display: grid; gap: 7px;">
-      <div>Expected Kept Revenue / Case : <strong>$${(expectedKeptCents / 100).toFixed(4)}</strong></div>
-      <div>2-Pass Overpay Token Cost    : <strong>$${(estCostCents / 100).toFixed(5)}</strong> (${estCostCents.toFixed(3)}¢)</div>
-      <div>Expected Net Profit / Case   : <strong style="color: ${profitable ? '#6ee7b7' : '#fca5a5'};">$${(netProfitCents / 100).toFixed(4)} (${marginPct.toFixed(1)}%)</strong></div>
-      <div>Max Refund Rate Before Loss  : <strong>${maxRefundCeiling.toFixed(1)}%</strong></div>
+      <div>${escapeHtml(t('simKeptRevRow'))} : <strong>$${(expectedKeptCents / 100).toFixed(4)}</strong></div>
+      <div>${escapeHtml(t('simTokenCostRow'))} : <strong>$${(estCostCents / 100).toFixed(5)}</strong> (${estCostCents.toFixed(3)}¢)</div>
+      <div>${escapeHtml(t('simNetProfitRow'))} : <strong style="color: ${profitable ? '#6ee7b7' : '#fca5a5'};">$${(netProfitCents / 100).toFixed(4)} (${marginPct.toFixed(1)}%)</strong></div>
+      <div>${escapeHtml(t('simMaxRefundRow'))} : <strong>${maxRefundCeiling.toFixed(1)}%</strong></div>
     </div>
   `;
 }
@@ -741,6 +854,7 @@ async function init() {
         const preset = state.bootstrap.presets.find((p) => p.id === state.selectedPresetId);
         if (preset) {
           $('raw-doc-input').value = preset.rawText[state.lang] || preset.rawText.en;
+          $('custom-mask-input').value = getPresetCustomTerms(preset, state.lang).join(', ');
         }
       }
       applyTranslations();
@@ -832,6 +946,16 @@ async function init() {
 
   $('btn-aid-regen').addEventListener('click', () => void regenerateAidCandidates());
   $('btn-aid-mint').addEventListener('click', () => void mintAidPackOrder());
+  $('btn-aid-poll-now').addEventListener('click', () => void pollAidOrderOnce(true));
+  $('btn-aid-copy-uri').addEventListener('click', async () => {
+    if (!state.activeAidOrder) return;
+    await navigator.clipboard.writeText(state.activeAidOrder.zip321Uri).catch(() => null);
+    const old = $('btn-aid-copy-uri').textContent;
+    $('btn-aid-copy-uri').textContent = t('copiedMsg');
+    setTimeout(() => {
+      $('btn-aid-copy-uri').textContent = old;
+    }, 1400);
+  });
   $('btn-aid-simulate').addEventListener('click', async () => {
     if (!state.activeAidOrder) return;
     const res = await fetch(`/api/orders/${encodeURIComponent(state.activeAidOrder.orderId)}/simulate-pay`, {
@@ -862,7 +986,6 @@ async function init() {
     renderTopStatus();
     await regenerateAidCandidates();
     applyTranslations();
-    // Preload Scenario #1 so first-time visitors see the Live Privacy X-Ray in action within 1 second!
     if (state.bootstrap.presets?.[0]) {
       loadPreset(state.bootstrap.presets[0]);
     }

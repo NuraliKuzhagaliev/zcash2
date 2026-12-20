@@ -1,19 +1,33 @@
+import { randomBytes } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
-import { readFileSync, existsSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { extname, join, normalize } from 'node:path';
 import type { OverpayClient } from '../overpay/client.ts';
-import type { RemedyEngine, RemedyExecutionReport } from '../overpay/remedy-engine.ts';
-import { scrubResidualServerSecrets } from '../privacy/pii-vault.ts';
-import type { WatchOnlyScanner } from '../zcash/watcher.ts';
-import { formatZatoshisToZec, isShieldedAddress, renderZip321QrSvg } from '../zcash/zip321.ts';
+import { RemedyPartialSpendError } from '../overpay/remedy-engine.ts';
+import type { RemedyEngine } from '../overpay/remedy-engine.ts';
+import { scrubServerPayloadWithBip39 } from '../privacy/server-scrubber.ts';
+import type { WatchOnlyScanner, ZcashNetworkName } from '../zcash/watcher.ts';
+import {
+  formatZatoshisToZec,
+  renderZip321QrSvg,
+  validateShieldedZcashAddress,
+} from '../zcash/zip321.ts';
 import type { BillingReconciler } from './billing.ts';
 import { SAMPLE_CASE_PRESETS, VERIFIED_TESTNET_PROOFS } from './presets.ts';
 import type { RateService } from './rates.ts';
 import type { CaseCategory, OrderKind, OrderRecord, OverruleStore, UiLanguage } from './store.ts';
 
 const MAX_BODY_BYTES = 65_536;
+const MAX_EPHEMERAL_DOCS = 256;
+const RATE_WINDOW_MS = 60_000;
+const MAX_ORDER_CREATES_PER_MIN = 40;
+const MAX_FAILED_VOUCHERS_PER_MIN = 10;
+
+const CSP_HEADER =
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+
 const VALID_CATEGORIES = new Set<CaseCategory>([
   'mfo_debt',
   'medical_bill',
@@ -33,6 +47,7 @@ export interface AppDependencies {
   judgeMode: boolean;
   publicDir: string;
   piiVaultTsPath: string;
+  rateLimitEnabled?: boolean;
 }
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
@@ -40,6 +55,7 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
+    'Content-Security-Policy': CSP_HEADER,
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
     'X-Frame-Options': 'DENY',
@@ -67,9 +83,14 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
   return parsed as Record<string, unknown>;
 }
 
+function extractClientIp(req: IncomingMessage): string {
+  return req.socket?.remoteAddress || '127.0.0.1';
+}
+
 function serializeOrderForClient(
   order: OrderRecord,
   billing: BillingReconciler,
+  network: ZcashNetworkName,
   qrSvg?: string,
   paymentsCount = 0,
 ) {
@@ -78,6 +99,7 @@ function serializeOrderForClient(
       ? order.priceZatoshis - order.receivedZatoshis
       : 0n;
   const zip321Uri = billing.buildOrderPaymentUri(order);
+  const explorerHost = network === 'mainnet' ? 'https://zecblock.com' : 'https://testnet.zecblock.com';
 
   return {
     orderId: order.orderId,
@@ -88,6 +110,7 @@ function serializeOrderForClient(
     status: order.status,
     paymentMode: order.paymentMode,
     isSimulatedPayment: order.paymentMode === 'judge_simulated',
+    usedReplacementVoucher: order.usedReplacementVoucher,
     shieldedAddress: order.shieldedAddress,
     expectedMemo: order.expectedMemo,
     zip321Uri,
@@ -107,7 +130,7 @@ function serializeOrderForClient(
     primaryTxid: order.primaryTxid,
     explorerUrl:
       order.primaryTxid && !order.primaryTxid.startsWith('SIMULATED_')
-        ? `https://testnet.zecblock.com/tx/${order.primaryTxid}`
+        ? `${explorerHost}/tx/${order.primaryTxid}`
         : null,
     minedHeight: order.minedHeight,
     confirmations: order.confirmations,
@@ -132,10 +155,13 @@ function serializeOrderForClient(
 }
 
 export function createOverruleHttpServer(deps: AppDependencies): Server {
-  // Ephemeral RAM-only vault for redacted inputs awaiting payment; purged immediately after inference!
+  // Bounded RAM-only vault for redacted inputs awaiting payment; deleted immediately upon inference execution!
+  // Zero report templates or input texts are retained on the server after `/execute` returns.
   const ephemeralRedactedDocs = new Map<string, { text: string; expiresAt: number }>();
-  // Short-lived RAM cache (15 min) of placeholder-only completed reports so page reloads don't lose results
-  const ephemeralPlaceholderReports = new Map<string, { report: RemedyExecutionReport; expiresAt: number }>();
+
+  const rateLimitEnabled = deps.rateLimitEnabled !== false;
+  const orderCreatesByIp = new Map<string, number[]>();
+  const failedVouchersByIp = new Map<string, number[]>();
 
   let lastChainPollAt = 0;
   let chainPollInFlight: Promise<unknown> | null = null;
@@ -146,9 +172,59 @@ export function createOverruleHttpServer(deps: AppDependencies): Server {
     for (const [k, v] of ephemeralRedactedDocs) {
       if (v.expiresAt <= now) ephemeralRedactedDocs.delete(k);
     }
-    for (const [k, v] of ephemeralPlaceholderReports) {
-      if (v.expiresAt <= now) ephemeralPlaceholderReports.delete(k);
+    const cutoff = now - RATE_WINDOW_MS;
+    for (const [ip, list] of orderCreatesByIp) {
+      const active = list.filter((t) => t > cutoff);
+      if (active.length === 0) orderCreatesByIp.delete(ip);
+      else orderCreatesByIp.set(ip, active);
     }
+    for (const [ip, list] of failedVouchersByIp) {
+      const active = list.filter((t) => t > cutoff);
+      if (active.length === 0) failedVouchersByIp.delete(ip);
+      else failedVouchersByIp.set(ip, active);
+    }
+  }
+
+  function putBoundedEphemeralDoc(orderId: string, cleanText: string): void {
+    sweepEphemeralMemory();
+    while (ephemeralRedactedDocs.size >= MAX_EPHEMERAL_DOCS) {
+      const oldestKey = ephemeralRedactedDocs.keys().next().value;
+      if (!oldestKey) break;
+      ephemeralRedactedDocs.delete(oldestKey);
+    }
+    ephemeralRedactedDocs.set(orderId, {
+      text: cleanText,
+      expiresAt: Date.now() + 25 * 60 * 1000,
+    });
+  }
+
+  function checkAndRecordOrderCreateLimit(ip: string): boolean {
+    if (!rateLimitEnabled) return true;
+    const now = Date.now();
+    const recent = (orderCreatesByIp.get(ip) ?? []).filter((t) => t > now - RATE_WINDOW_MS);
+    if (recent.length >= MAX_ORDER_CREATES_PER_MIN) {
+      orderCreatesByIp.set(ip, recent);
+      return false;
+    }
+    recent.push(now);
+    orderCreatesByIp.set(ip, recent);
+    return true;
+  }
+
+  function isVoucherAttemptBlocked(ip: string): boolean {
+    if (!rateLimitEnabled) return false;
+    const now = Date.now();
+    const recent = (failedVouchersByIp.get(ip) ?? []).filter((t) => t > now - RATE_WINDOW_MS);
+    failedVouchersByIp.set(ip, recent);
+    return recent.length >= MAX_FAILED_VOUCHERS_PER_MIN;
+  }
+
+  function recordFailedVoucherAttempt(ip: string): void {
+    if (!rateLimitEnabled) return;
+    const now = Date.now();
+    const recent = (failedVouchersByIp.get(ip) ?? []).filter((t) => t > now - RATE_WINDOW_MS);
+    recent.push(now);
+    failedVouchersByIp.set(ip, recent);
   }
 
   async function maybePollChain(force = false): Promise<void> {
@@ -169,18 +245,20 @@ export function createOverruleHttpServer(deps: AppDependencies): Server {
     await chainPollInFlight;
   }
 
-  return createServer(async (req, res) => {
+  const server = createServer(async (req, res) => {
     try {
       sweepEphemeralMemory();
       const method = req.method || 'GET';
       const url = new URL(req.url || '/', 'http://127.0.0.1');
       const pathname = url.pathname;
+      const clientIp = extractClientIp(req);
 
       // 1. Shared Browser ES Module for Client-Side Reversible PII Vault
       if (method === 'GET' && pathname === '/vendor/pii-vault.js') {
         res.writeHead(200, {
           'Content-Type': 'application/javascript; charset=utf-8',
           'Cache-Control': 'no-cache',
+          'Content-Security-Policy': CSP_HEADER,
           'X-Content-Type-Options': 'nosniff',
         });
         res.end(compiledPiiVaultJs);
@@ -232,6 +310,14 @@ export function createOverruleHttpServer(deps: AppDependencies): Server {
 
       // 3. Create Shielded Zcash Order (single_case or 3-voucher aid_pack_3)
       if (method === 'POST' && pathname === '/api/orders') {
+        if (!checkAndRecordOrderCreateLimit(clientIp)) {
+          sendJson(res, 429, {
+            error: 'rate_limited',
+            message: 'Too many invoice creation requests from this IP. Please wait 60 seconds.',
+          });
+          return;
+        }
+
         const body = await readJsonBody(req);
         const kind: OrderKind = body.kind === 'aid_pack_3' ? 'aid_pack_3' : 'single_case';
         const rawCategory = String(body.category || (kind === 'aid_pack_3' ? 'aid_pool' : 'mfo_debt')) as CaseCategory;
@@ -244,12 +330,19 @@ export function createOverruleHttpServer(deps: AppDependencies): Server {
           typeof body.refundShieldedAddress === 'string' && body.refundShieldedAddress.trim().length > 0
             ? body.refundShieldedAddress.trim()
             : null;
-        if (refundShieldedAddress && !isShieldedAddress(refundShieldedAddress, deps.scanner.network)) {
-          sendJson(res, 400, {
-            error: 'invalid_refund_address',
-            message: `Refund address must be a shielded ${deps.scanner.network} address (utest1... / ztestsapling1...). Transparent addresses are refused to prevent de-shielding.`,
-          });
-          return;
+        if (refundShieldedAddress) {
+          const addrValidation = await validateShieldedZcashAddress(
+            refundShieldedAddress,
+            deps.scanner.network,
+            true,
+          );
+          if (!addrValidation.valid) {
+            sendJson(res, 400, {
+              error: 'invalid_refund_address',
+              message: `Refund address must be a valid shielded-only ${deps.scanner.network} address (${addrValidation.reason ?? 'checksum/receiver error'}). Transparent and Bonsai-only addresses are refused to prevent de-shielding.`,
+            });
+            return;
+          }
         }
 
         const refundVoucherHash =
@@ -269,8 +362,8 @@ export function createOverruleHttpServer(deps: AppDependencies): Server {
             });
             return;
           }
-          // Defense-in-depth scrub before storing even in ephemeral RAM
-          redactedText = scrubResidualServerSecrets(redactedText).cleanText;
+          // Defense-in-depth scrub (including 2048-word BIP-39 mnemonics & viewing/spending keys) before RAM storage
+          redactedText = scrubServerPayloadWithBip39(redactedText).cleanText;
         } else {
           if (!Array.isArray(body.aidPackTokenHashes) || body.aidPackTokenHashes.length !== 3) {
             sendJson(res, 400, {
@@ -305,24 +398,30 @@ export function createOverruleHttpServer(deps: AppDependencies): Server {
         });
 
         if (kind === 'single_case') {
-          ephemeralRedactedDocs.set(created.order.orderId, {
-            text: redactedText,
-            expiresAt: Date.now() + 25 * 60 * 1000,
-          });
+          putBoundedEphemeralDoc(created.order.orderId, redactedText);
         }
 
         const qrSvg = await renderZip321QrSvg(created.zip321Uri);
         sendJson(res, 201, {
-          order: serializeOrderForClient(created.order, deps.billing, qrSvg, 0),
+          order: serializeOrderForClient(created.order, deps.billing, deps.scanner.network, qrSvg, 0),
         });
         return;
       }
 
-      // 4. Redeem Anonymous Group Aid Voucher (Zero wallet required for beneficiary!)
+      // 4. Redeem Anonymous Group Aid Voucher (Zero wallet required for beneficiary; zero zombie orders on bad guesses!)
       if (method === 'POST' && pathname === '/api/orders/redeem-voucher') {
+        if (isVoucherAttemptBlocked(clientIp)) {
+          sendJson(res, 429, {
+            error: 'voucher_rate_limited',
+            message: 'Too many invalid Aid Voucher attempts. Please wait 60 seconds.',
+          });
+          return;
+        }
+
         const body = await readJsonBody(req);
         const voucherCode = typeof body.voucherCode === 'string' ? body.voucherCode.trim() : '';
         if (voucherCode.length < 8 || voucherCode.length > 128) {
+          recordFailedVoucherAttempt(clientIp);
           sendJson(res, 400, { error: 'invalid_voucher', message: 'Enter a valid Overrule Aid Voucher code.' });
           return;
         }
@@ -344,33 +443,56 @@ export function createOverruleHttpServer(deps: AppDependencies): Server {
             ? body.refundVoucherHash
             : null;
 
-        const rates = await deps.rates.getRates();
-        const created = await deps.billing.createZcashOrder({
-          kind: 'single_case',
-          category,
-          language,
-          rates,
-          piiRedactedCount,
-          refundVoucherHash,
-        });
-
-        const redeemed = deps.store.redeemAidVoucherForOrder(voucherCode, created.order.orderId);
-        if (!redeemed) {
+        // Pre-check voucher BEFORE allocating any order row or Zcash diversified address
+        let availability = deps.store.checkAidVoucherAvailability(voucherCode);
+        if (!availability.available && deps.scanner.mode === 'live-lightwalletd') {
+          // Donor's Aid Pack transaction may have just confirmed on Zcash; reconcile once before rejecting
+          await maybePollChain(true);
+          availability = deps.store.checkAidVoucherAvailability(voucherCode);
+        }
+        if (!availability.available) {
+          recordFailedVoucherAttempt(clientIp);
           sendJson(res, 402, {
             error: 'voucher_invalid_or_used',
-            message: 'This Aid Voucher is invalid, not yet funded on Zcash, or has already been redeemed.',
+            message: 'This Aid Voucher is invalid, not yet confirmed on Zcash, or has already been redeemed.',
           });
           return;
         }
 
-        ephemeralRedactedDocs.set(created.order.orderId, {
-          text: scrubResidualServerSecrets(redactedTextRaw).cleanText,
-          expiresAt: Date.now() + 25 * 60 * 1000,
+        const rates = await deps.rates.getRates();
+        const catalog = deps.billing.getCatalogPricing(rates);
+        const orderId = `ord_${randomBytes(6).toString('hex')}`;
+
+        const redeemedOrder = deps.store.createAndRedeemVoucherOrder({
+          plaintextToken: voucherCode,
+          orderId,
+          category,
+          language,
+          priceUsdCents: catalog.single_case.listUsdCents,
+          priceKzt: catalog.single_case.listKzt,
+          priceZatoshis: catalog.single_case.testnetZatoshis,
+          zecUsdRate: rates.zecUsd,
+          usdKztRate: rates.usdKzt,
+          piiRedactedCount,
+          refundVoucherHash,
         });
 
-        const updated = deps.store.getOrder(created.order.orderId)!;
+        if (!redeemedOrder) {
+          recordFailedVoucherAttempt(clientIp);
+          sendJson(res, 402, {
+            error: 'voucher_invalid_or_used',
+            message: 'This Aid Voucher is invalid, not yet confirmed on Zcash, or has already been redeemed.',
+          });
+          return;
+        }
+
+        putBoundedEphemeralDoc(
+          redeemedOrder.orderId,
+          scrubServerPayloadWithBip39(redactedTextRaw).cleanText,
+        );
+
         sendJson(res, 201, {
-          order: serializeOrderForClient(updated, deps.billing),
+          order: serializeOrderForClient(redeemedOrder, deps.billing, deps.scanner.network),
         });
         return;
       }
@@ -379,6 +501,7 @@ export function createOverruleHttpServer(deps: AppDependencies): Server {
       const orderMatch = pathname.match(/^\/api\/orders\/([A-Za-z0-9_-]+)$/);
       if (method === 'GET' && orderMatch) {
         const orderId = orderMatch[1]!;
+        deps.store.expireStaleOrders();
         let order = deps.store.getOrder(orderId);
         if (!order) {
           sendJson(res, 404, { error: 'order_not_found', message: 'Order not found.' });
@@ -388,7 +511,7 @@ export function createOverruleHttpServer(deps: AppDependencies): Server {
         if (
           order.paymentMode === 'zcash_testnet' &&
           (order.status === 'awaiting_payment' ||
-            order.status === 'seen_mempool' ||
+            order.status === 'seen_unconfirmed' ||
             order.status === 'partially_paid')
         ) {
           await maybePollChain(url.searchParams.get('force') === '1');
@@ -396,21 +519,21 @@ export function createOverruleHttpServer(deps: AppDependencies): Server {
         }
 
         const payments = deps.store.getPaymentsForOrder(orderId);
-        const qrSvg = await renderZip321QrSvg(deps.billing.buildOrderPaymentUri(order));
-        const cachedReport = ephemeralPlaceholderReports.get(orderId)?.report ?? null;
+        const qrUri = deps.billing.buildOrderPaymentUri(order);
+        const qrSvg = qrUri ? await renderZip321QrSvg(qrUri) : undefined;
 
         sendJson(res, 200, {
-          order: serializeOrderForClient(order, deps.billing, qrSvg, payments.length),
+          order: serializeOrderForClient(order, deps.billing, deps.scanner.network, qrSvg, payments.length),
           observedPayments: payments.map((p) => ({
             txid: p.txid,
             outputIndex: p.outputIndex,
             amountZec: formatZatoshisToZec(p.amountZatoshis),
+            protocolMemoTag: p.protocolMemoTag,
             matchedBy: p.matchedBy,
             minedHeight: p.minedHeight,
             confirmations: p.confirmations,
             status: p.status,
           })),
-          report: cachedReport,
         });
         return;
       }
@@ -434,7 +557,7 @@ export function createOverruleHttpServer(deps: AppDependencies): Server {
         try {
           const updated = deps.store.simulateJudgePayment(orderId);
           sendJson(res, 200, {
-            order: serializeOrderForClient(updated, deps.billing),
+            order: serializeOrderForClient(updated, deps.billing, deps.scanner.network),
           });
         } catch (err) {
           sendJson(res, 410, {
@@ -462,12 +585,11 @@ export function createOverruleHttpServer(deps: AppDependencies): Server {
           return;
         }
 
-        // Return cached report idempotently if already completed/refunded
+        // Idempotent response if already executed (zero report text is retained on server after purge!)
         if (order.status === 'completed' || order.status === 'refunded_no_finding') {
-          const cached = ephemeralPlaceholderReports.get(orderId)?.report ?? null;
           sendJson(res, 200, {
-            order: serializeOrderForClient(order, deps.billing),
-            report: cached,
+            order: serializeOrderForClient(order, deps.billing, deps.scanner.network),
+            report: null,
             ephemeralPurged: true,
           });
           return;
@@ -484,7 +606,9 @@ export function createOverruleHttpServer(deps: AppDependencies): Server {
             error: 'payment_required',
             status: order.status,
             dueZec: formatZatoshisToZec(
-              order.receivedZatoshis < order.priceZatoshis ? order.priceZatoshis - order.receivedZatoshis : order.priceZatoshis,
+              order.receivedZatoshis < order.priceZatoshis
+                ? order.priceZatoshis - order.receivedZatoshis
+                : order.priceZatoshis,
             ),
             message:
               order.status === 'partially_paid'
@@ -504,7 +628,7 @@ export function createOverruleHttpServer(deps: AppDependencies): Server {
         }
 
         const docHolder = ephemeralRedactedDocs.get(orderId);
-        ephemeralRedactedDocs.delete(orderId); // Purge prompt immediately from waiting vault!
+        ephemeralRedactedDocs.delete(orderId); // Immediately purge redacted document from server RAM!
 
         if (!docHolder) {
           const refundUri = deps.billing.buildRefundZip321Uri(
@@ -526,8 +650,8 @@ export function createOverruleHttpServer(deps: AppDependencies): Server {
           });
           sendJson(res, 410, {
             error: 'ephemeral_ram_expired',
-            message: 'Ephemeral RAM buffer expired; automatic refund & replacement voucher unlocked.',
-            order: serializeOrderForClient(refunded.order, deps.billing),
+            message: 'Ephemeral RAM buffer expired; automatic Outcome Guarantee refund unlocked.',
+            order: serializeOrderForClient(refunded.order, deps.billing, deps.scanner.network),
           });
           return;
         }
@@ -574,19 +698,15 @@ export function createOverruleHttpServer(deps: AppDependencies): Server {
             });
           }
 
-          ephemeralPlaceholderReports.set(order.orderId, {
-            report,
-            expiresAt: Date.now() + 15 * 60 * 1000,
-          });
-
           sendJson(res, 200, {
-            order: serializeOrderForClient(finalOrder, deps.billing),
+            order: serializeOrderForClient(finalOrder, deps.billing, deps.scanner.network),
             report,
             ephemeralPurged: true,
           });
           return;
         } catch (err) {
-          // Upstream Overpay failure -> Never strand customer funds! Trigger automatic refund & replacement voucher!
+          // Upstream Overpay failure -> Never strand customer funds! Book any partial Pass-1 sunk cost accurately.
+          const partial = err instanceof RemedyPartialSpendError ? err : null;
           const refundUri = deps.billing.buildRefundZip321Uri(
             order.orderId,
             order.receivedZatoshis > 0n ? order.receivedZatoshis : order.priceZatoshis,
@@ -596,21 +716,21 @@ export function createOverruleHttpServer(deps: AppDependencies): Server {
             orderId: order.orderId,
             reason: 'upstream_inference_failed',
             inferenceMode: deps.overpay.isConfigured ? 'overpay_live' : 'judge_simulated',
-            overpaySessionId: null,
-            drafterOrderId: null,
-            auditorOrderId: null,
-            authorizedCents: 0,
-            capturedCents: 0,
-            releasedCents: 0,
+            overpaySessionId: partial?.overpaySessionId ?? null,
+            drafterOrderId: partial?.drafterOrderId ?? null,
+            auditorOrderId: partial?.auditorOrderId ?? null,
+            authorizedCents: partial?.authorizedCents ?? 0,
+            capturedCents: partial?.capturedCents ?? 0,
+            releasedCents: partial?.releasedCents ?? 0,
             zip321RefundUri: refundUri,
           });
           sendJson(res, 502, {
             error: 'overpay_inference_failed',
             message:
               err instanceof Error
-                ? `${err.message} — Automatic Outcome Guarantee refund & replacement voucher unlocked.`
+                ? `${err.message} — Automatic Outcome Guarantee refund unlocked.`
                 : 'Inference failed; automatic refund unlocked.',
-            order: serializeOrderForClient(refunded.order, deps.billing),
+            order: serializeOrderForClient(refunded.order, deps.billing, deps.scanner.network),
           });
           return;
         }
@@ -680,6 +800,7 @@ export function createOverruleHttpServer(deps: AppDependencies): Server {
         res.writeHead(200, {
           'Content-Type': mime,
           'Cache-Control': 'no-cache',
+          'Content-Security-Policy': CSP_HEADER,
           'X-Content-Type-Options': 'nosniff',
           'Referrer-Policy': 'no-referrer',
           'X-Frame-Options': 'DENY',
@@ -700,4 +821,15 @@ export function createOverruleHttpServer(deps: AppDependencies): Server {
       });
     }
   });
+
+  // Unref'd background chain reconciliation so Aid Pack vouchers & Zcash invoices settle even after tab close
+  if (deps.scanner.mode === 'live-lightwalletd') {
+    const bgTimer = setInterval(() => {
+      void maybePollChain(false);
+    }, 15_000);
+    bgTimer.unref();
+    server.on('close', () => clearInterval(bgTimer));
+  }
+
+  return server;
 }

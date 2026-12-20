@@ -10,6 +10,7 @@ import {
   viewing,
 } from '@zcashlabs/zcash.js';
 import type {
+  AccountDescriptor,
   AccountId,
   LightClient,
   Network,
@@ -17,10 +18,17 @@ import type {
   TransactionPolicy,
   WalletClient,
 } from '@zcashlabs/zcash.js';
-import { randomBytes } from 'node:crypto';
 import { createCompatibleLightTransport } from './transport.ts';
 
 export type ZcashNetworkName = 'testnet' | 'mainnet';
+
+/**
+ * Public read-only Zcash Testnet watch-only UFVK fixture (MIT-licensed from `gennadiy0041/zcash-build-weekend-kz`).
+ * Used ONLY in Zero-Config Judge Mode when `MERCHANT_UFVK` is not set in `.env`, ensuring every displayed
+ * QR code is a 100% cryptographically valid Bech32m + F4Jumble ZIP-316 shielded Unified Address in real wallets.
+ */
+export const PUBLIC_JUDGE_DEMO_TESTNET_UFVK =
+  'uviewtest1wtyalf7xlk9ecycc663a9f5ayff5mz629j50sf7z5fgnf0rcvpu7tratnk9vcz5awl4vg4f2f242pth52yzmjkegy70hvlnnwxulxkzmcav3yuvtmpjvya204kk8qt0uq49v6ygc30dn3a9nwahczssxe3cvl8qmr87qesp50u0t4uku09jm88gtgfme6yea6nlft4akfqqnddx35ff6tu6djd2845sfqtyu6nzdjcy3sw86uyxu8z2vgxgxns4zvk89ldhnj6r5x7cyru8hgyzvxsccyst4f5m5gykr2pze9q7u7744cxgya08ec0kqat29e3gzwlln7etrekxf9h98yareth0kdsxz9h7aqsw8q8jnypyrrcayp0ja8xw9llelynn4snvmr0zgx4mntcu28c2ft45pz6zkh4q6nntfyu9nkjxyfk8wdzvwea6hzc9r2qhanlwvvx5gkqr0ek7hacnunay5vpdc99a58sa9p6qvzuc6kgdn';
 
 export interface ObservedShieldedOutput {
   txid: string;
@@ -39,7 +47,6 @@ export interface ChainScanSnapshot {
   outputs: ObservedShieldedOutput[];
 }
 
-/** Interface abstracted so adversarial reorg/replay unit tests can inject deterministic blocks. */
 export interface WatchOnlyScanner {
   readonly mode: 'live-lightwalletd' | 'offline-watch';
   readonly network: ZcashNetworkName;
@@ -79,7 +86,6 @@ const SHIELDED_SPEND_POLICY: TransactionPolicy = {
   freshness: { mode: 'require-synced', maxLagBlocks: 4 },
 };
 
-/** NU8 testnet activation checkpoint verified across canonical testnet lightwalletd servers. */
 const NU8_TESTNET_CHECKPOINT = {
   height: 4_726_000,
   hash: '0000192b58c1243a6fc53a41732593296ceee18de4923a0c354697acbad04b6d',
@@ -95,9 +101,10 @@ function extractMemoText(output: TransactionOutput): string | null {
 export async function openLightClient(
   lightwalletdUrl: string,
   networkName: ZcashNetworkName = 'testnet',
+  transportOpts?: { channelIdleMs?: number; timeoutMs?: number },
 ): Promise<LightClient> {
   const net = await defineNetwork(networkName);
-  const transport = createCompatibleLightTransport(lightwalletdUrl);
+  const transport = createCompatibleLightTransport(lightwalletdUrl, transportOpts);
   const light = await createLightClient({ network: net, transport });
 
   if (networkName === 'testnet') {
@@ -138,20 +145,20 @@ export class LiveZcashWatchScanner implements WatchOnlyScanner {
   readonly #light: LightClient;
   readonly #wallet: WalletClient;
   readonly #accountId: AccountId;
-  readonly #ufvk: string;
+  readonly #descriptor: AccountDescriptor;
 
   private constructor(
     network: ZcashNetworkName,
     light: LightClient,
     wallet: WalletClient,
     accountId: AccountId,
-    ufvk: string,
+    descriptor: AccountDescriptor,
   ) {
     this.network = network;
     this.#light = light;
     this.#wallet = wallet;
     this.#accountId = accountId;
-    this.#ufvk = ufvk;
+    this.#descriptor = descriptor;
   }
 
   static async connect(params: {
@@ -159,6 +166,7 @@ export class LiveZcashWatchScanner implements WatchOnlyScanner {
     network: ZcashNetworkName;
     ufvk: string;
     birthdayHeight: number;
+    channelIdleMs?: number;
   }): Promise<LiveZcashWatchScanner> {
     if (!params.ufvk.startsWith('uview')) {
       throw new Error('Watch-only server requires a Unified Full Viewing Key (uviewtest1... or uview1...)');
@@ -166,7 +174,9 @@ export class LiveZcashWatchScanner implements WatchOnlyScanner {
     if (params.network === 'testnet' && !params.ufvk.startsWith('uviewtest1')) {
       throw new Error('Testnet mode refuses mainnet UFVKs');
     }
-    const light = await openLightClient(params.lightwalletdUrl, params.network);
+    const light = await openLightClient(params.lightwalletdUrl, params.network, {
+      channelIdleMs: params.channelIdleMs ?? 15_000,
+    });
     const wallet = await createWalletClient({
       network: light.network,
       light,
@@ -188,31 +198,36 @@ export class LiveZcashWatchScanner implements WatchOnlyScanner {
       enabledPools: ['ironwood'],
     });
 
-    return new LiveZcashWatchScanner(params.network, light, wallet, id, params.ufvk);
+    const descriptor = await accountFromViewingKey({
+      network: light.network,
+      format: 'ufvk',
+      encoded: params.ufvk,
+      enabledPools: ['ironwood'],
+    });
+
+    return new LiveZcashWatchScanner(params.network, light, wallet, id, descriptor);
   }
 
   /**
-   * Deterministically derives a unique diversified shielded-only Unified Address for `orderIndex`.
+   * Deterministically derives and records a unique diversified Ironwood-only Unified Address for `orderIndex`.
    *Survives server restarts and matches payments even when mobile wallets strip ZIP-321 memos.
    */
   async deriveOrderAddress(orderIndex: number): Promise<string> {
-    const descriptor = await accountFromViewingKey({
-      network: this.#light.network,
-      format: 'ufvk',
-      encoded: this.#ufvk,
-      enabledPools: ['ironwood'],
+    const found = await addresses.find({
+      account: this.#descriptor,
+      start: diversifierIndex(BigInt(orderIndex * 64)),
+      request: SHIELDED_ONLY_ADDRESS_REQ,
+      maxAttempts: 64,
     });
-    try {
-      const { address } = await addresses.find({
-        account: descriptor,
-        start: diversifierIndex(BigInt(orderIndex * 64)),
+    // Record the exact diversified index in the watch-only wallet database so outputs carry `addressSource: 'recorded'`
+    await this.#wallet.addresses
+      .at({
+        accountId: this.#accountId,
+        index: found.index,
         request: SHIELDED_ONLY_ADDRESS_REQ,
-        maxAttempts: 64,
-      });
-      return address;
-    } finally {
-      await descriptor.viewing.dispose();
-    }
+      })
+      .catch(() => null);
+    return found.address;
   }
 
   async getChainTip(): Promise<{ height: number; hash: string | null }> {
@@ -236,14 +251,14 @@ export class LiveZcashWatchScanner implements WatchOnlyScanner {
         const tx = await this.#wallet.getTransaction({ txid: entry.txid as never });
         if (!tx) continue;
 
-        const minedHeight = entry.minedHeight !== null && entry.minedHeight !== undefined
-          ? Number(entry.minedHeight)
-          : null;
-        const confirmations = minedHeight !== null && tip.height >= minedHeight
-          ? tip.height - minedHeight + 1
-          : 0;
+        const minedHeight =
+          entry.minedHeight !== null && entry.minedHeight !== undefined ? Number(entry.minedHeight) : null;
+        const confirmations =
+          minedHeight !== null && tip.height >= minedHeight ? tip.height - minedHeight + 1 : 0;
 
         for (const out of tx.outputs ?? []) {
+          // Accept strictly spendable NU8 Ironwood shielded notes (reject legacyOrchard or transparent outputs)
+          if (out.pool !== 'ironwood') continue;
           if (!out.receivingAccountIds.includes(this.#accountId)) continue;
           if (out.isChange === true) continue;
 
@@ -270,62 +285,69 @@ export class LiveZcashWatchScanner implements WatchOnlyScanner {
   }
 
   async close(): Promise<void> {
+    await this.#descriptor.viewing.dispose().catch(() => null);
     await this.#wallet.close();
   }
 }
 
 /**
- * Offline deterministic address generator when `LIGHTWALLETD_URL` is unreachable (e.g., Judge Mode offline).
- * Still derives genuine Zcash ZIP-316 diversified shielded Unified Addresses if a UFVK is present,
- * or clearly tagged judge-mode testnet addresses when unconfigured.
+ * Offline deterministic address generator when `LIGHTWALLETD_URL` is unreachable or in Zero-Config Judge Mode.
+ * Always derives cryptographically valid ZIP-316 Bech32m + F4Jumble shielded Unified Addresses (`utest1...`)
+ * so Judge Mode QR codes scan without checksum errors in real Zcash wallets.
  */
 export class OfflineWatchScanner implements WatchOnlyScanner {
   readonly mode = 'offline-watch' as const;
   readonly network: ZcashNetworkName;
-  readonly #ufvk: string | null;
+  readonly #ufvk: string;
   #cachedNet: Network | null = null;
+  #cachedDescriptor: AccountDescriptor | null = null;
 
   constructor(network: ZcashNetworkName = 'testnet', ufvk: string | null = null) {
     this.network = network;
-    this.#ufvk = ufvk && ufvk.startsWith('uview') ? ufvk : null;
+    if (ufvk && ufvk.startsWith('uview')) {
+      this.#ufvk = ufvk;
+    } else if (network === 'testnet') {
+      this.#ufvk = PUBLIC_JUDGE_DEMO_TESTNET_UFVK;
+    } else {
+      throw new Error('Mainnet OfflineWatchScanner requires an explicit uview1... UFVK');
+    }
   }
 
   async deriveOrderAddress(orderIndex: number): Promise<string> {
-    if (this.#ufvk) {
-      if (!this.#cachedNet) {
-        this.#cachedNet = await defineNetwork(this.network);
-      }
-      const descriptor = await accountFromViewingKey({
+    if (!this.#cachedNet) {
+      this.#cachedNet = await defineNetwork(this.network);
+    }
+    if (!this.#cachedDescriptor) {
+      this.#cachedDescriptor = await accountFromViewingKey({
         network: this.#cachedNet,
         format: 'ufvk',
         encoded: this.#ufvk,
         enabledPools: ['ironwood'],
       });
-      try {
-        const { address } = await addresses.find({
-          account: descriptor,
-          start: diversifierIndex(BigInt(orderIndex * 64)),
-          request: SHIELDED_ONLY_ADDRESS_REQ,
-          maxAttempts: 64,
-        });
-        return address;
-      } finally {
-        await descriptor.viewing.dispose();
-      }
     }
-    const suffix = randomBytes(18).toString('hex');
-    return this.network === 'testnet' ? `utest1judge${orderIndex}x${suffix}` : `u1judge${orderIndex}x${suffix}`;
+    const { address } = await addresses.find({
+      account: this.#cachedDescriptor,
+      start: diversifierIndex(BigInt(orderIndex * 64)),
+      request: SHIELDED_ONLY_ADDRESS_REQ,
+      maxAttempts: 64,
+    });
+    return address;
   }
 
   async getChainTip(): Promise<{ height: number; hash: string | null }> {
-    return { height: 4_763_945, hash: null };
+    return { height: 4_763_969, hash: null };
   }
 
   async scanIncoming(): Promise<ChainScanSnapshot> {
-    return { chainTipHeight: 4_763_945, chainTipHash: null, outputs: [] };
+    return { chainTipHeight: 4_763_969, chainTipHash: null, outputs: [] };
   }
 
-  async close(): Promise<void> {}
+  async close(): Promise<void> {
+    if (this.#cachedDescriptor) {
+      await this.#cachedDescriptor.viewing.dispose().catch(() => null);
+      this.#cachedDescriptor = null;
+    }
+  }
 }
 
 /**

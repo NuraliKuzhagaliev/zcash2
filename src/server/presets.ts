@@ -6,7 +6,7 @@ export interface SampleCasePreset {
   expectsRefundDemo: boolean;
   title: Record<UiLanguage, string>;
   badge: Record<UiLanguage, string>;
-  customTerms: string[];
+  customTerms: Record<UiLanguage, string[]>;
   rawText: Record<UiLanguage, string>;
 }
 
@@ -19,10 +19,6 @@ export interface VerifiedTestnetProof {
   note: string;
 }
 
-/**
- * Real mined Zcash Testnet NU8 Ironwood transactions verified live by `npm run test:live`
- * against `https://testnet.zec.rocks:443`.
- */
 export const VERIFIED_TESTNET_PROOFS: readonly VerifiedTestnetProof[] = [
   {
     txid: 'b6c7cab77db31bfaf4dde3c1c39fbcfb10613394388d54dc16bdcc51c3f33c88',
@@ -54,8 +50,8 @@ export const VERIFIED_TESTNET_PROOFS: readonly VerifiedTestnetProof[] = [
 ];
 
 /**
- * Fictional sample cases containing realistic synthetic PII (Kazakh IIN, IBAN, phone, full names)
- * to demonstrate 100% browser-local PII Vault redaction + re-hydration AND the automatic Outcome Refund path.
+ * Fictional sample cases containing realistic synthetic PII in Russian, Kazakh, and English
+ * (7 masked identifiers on Preset #1 across all 3 languages) + Preset #4 testing 100% Auto-Refund.
  */
 export const SAMPLE_CASE_PRESETS: readonly SampleCasePreset[] = [
   {
@@ -72,13 +68,17 @@ export const SAMPLE_CASE_PRESETS: readonly SampleCasePreset[] = [
       kz: '142 500 ₸ дау',
       en: '142,500 KZT contested',
     },
-    customTerms: ['ТОО МФО БыстрыйЗайм-КЗ', 'г. Алматы, ул. Толе би 189, кв. 44'],
+    customTerms: {
+      ru: ['ТОО МФО БыстрыйЗайм-КЗ', 'г. Алматы, ул. Толе би 189'],
+      kz: ['БыстрыйЗайм-КЗ МҚҰ ЖШС', 'Алматы қ., Төле би к-сі 189'],
+      en: ['FastLoan Microfinance LLC', '189 Tole Bi Street, Almaty'],
+    },
     rawText: {
       ru: [
         'ДОСУДЕБНОЕ ТРЕБОВАНИЕ № 884/26 от 18.12.2026',
         'Кредитор: ТОО МФО БыстрыйЗайм-КЗ',
         'Заёмщик: Ахметов Данияр Серикович, ИИН: 940815301247',
-        'Адрес проживания: г. Алматы, ул. Толе би 189, кв. 44 | Тел.: +7 (701) 555-48-21 | Email: d.akhmetov94@mail.kz',
+        'Адрес проживания: г. Алматы, ул. Толе би 189 | Тел.: +7 (701) 555-48-21 | Email: d.akhmetov94@mail.kz',
         'Счёт для безакцептного списания: KZ4596502F0008412390',
         '',
         'По договору микрокредита основной долг составляет 80 000 ₸.',
@@ -89,9 +89,9 @@ export const SAMPLE_CASE_PRESETS: readonly SampleCasePreset[] = [
       ].join('\n'),
       kz: [
         'СОТҚА ДЕЙІНГІ ТАЛАП № 884/26 (18.12.2026)',
-        'Кредитор: ТОО МФО БыстрыйЗайм-КЗ',
+        'Кредитор: БыстрыйЗайм-КЗ МҚҰ ЖШС',
         'Аты-жөні: Ахметов Данияр Серикович, ЖСН: 940815301247',
-        'Мекенжайы: г. Алматы, ул. Толе би 189, кв. 44 | Тел.: +7 (701) 555-48-21 | Email: d.akhmetov94@mail.kz',
+        'Мекенжайы: Алматы қ., Төле би к-сі 189 | Тел.: +7 (701) 555-48-21 | Email: d.akhmetov94@mail.kz',
         'Шот (IBAN): KZ4596502F0008412390',
         '',
         'Микрокредит шарты бойынша негізгі қарыз — 80 000 ₸.',
@@ -101,9 +101,9 @@ export const SAMPLE_CASE_PRESETS: readonly SampleCasePreset[] = [
       ].join('\n'),
       en: [
         'PRE-ENFORCEMENT COLLECTION NOTICE #884/26 (Dec 18, 2026)',
-        'Lender: ТОО МФО БыстрыйЗайм-КЗ',
-        'Borrower: Ахметов Данияр Серикович, IIN: 940815301247',
-        'Address: г. Алматы, ул. Толе би 189, кв. 44 | Phone: +7 (701) 555-48-21 | Email: d.akhmetov94@mail.kz',
+        'Lender: FastLoan Microfinance LLC',
+        'Borrower: Daniel S. Akhmetov, IIN: 940815301247',
+        'Address: 189 Tole Bi Street, Almaty | Phone: +7 (701) 555-48-21 | Email: d.akhmetov94@mail.kz',
         'Direct Debit IBAN: KZ4596502F0008412390',
         '',
         'Original principal balance: 80,000 KZT.',
@@ -127,7 +127,11 @@ export const SAMPLE_CASE_PRESETS: readonly SampleCasePreset[] = [
       kz: '68 000 ₸ артық төлем',
       en: '68,000 KZT overcharge',
     },
-    customTerms: ['Медцентр MedAura Almaty'],
+    customTerms: {
+      ru: ['Медцентр MedAura Almaty'],
+      kz: ['MedAura Almaty медициналық орталығы'],
+      en: ['MedAura Private Clinic Almaty'],
+    },
     rawText: {
       ru: [
         'АКТ И СЧЁТ НА ОПЛАТУ МЕДУСЛУГ № М-4192',
@@ -142,7 +146,7 @@ export const SAMPLE_CASE_PRESETS: readonly SampleCasePreset[] = [
       ].join('\n'),
       kz: [
         'МЕДИЦИНАЛЫҚ ҚЫЗМЕТ ШОТЫ № М-4192',
-        'Клиника: Медцентр MedAura Almaty',
+        'Клиника: MedAura Almaty медициналық орталығы',
         'Пациент: Нұрпейісова Айгерім Болатқызы, ЖСН: 981124400518',
         'Тел.: +7 707 812 39 10, IBAN: KZ19722S000009182736',
         '',
@@ -153,8 +157,8 @@ export const SAMPLE_CASE_PRESETS: readonly SampleCasePreset[] = [
       ].join('\n'),
       en: [
         'PRIVATE CLINIC ITEMIZED BILL #M-4192',
-        'Provider: Медцентр MedAura Almaty',
-        'Patient: Нұрпейісова Айгерім Болатқызы, IIN: 981124400518',
+        'Provider: MedAura Private Clinic Almaty',
+        'Patient: Aigerim B. Nurpeisova, IIN: 981124400518',
         'Phone: +7 707 812 39 10, Refund IBAN: KZ19722S000009182736',
         '',
         '1. Initial specialist consultation — 15,000 KZT.',
@@ -178,7 +182,11 @@ export const SAMPLE_CASE_PRESETS: readonly SampleCasePreset[] = [
       kz: '310 000 ₸ ұсталды',
       en: '310,000 KZT withheld',
     },
-    customTerms: ['ТОО TechLogist Astana'],
+    customTerms: {
+      ru: ['ТОО TechLogist Astana'],
+      kz: ['TechLogist Astana ЖШС'],
+      en: ['TechLogist Astana LLC'],
+    },
     rawText: {
       ru: [
         'РАСЧЁТНЫЙ ЛИСТ ПРИ РАСТОРЖЕНИИ ТРУДОВОГО ДОГОВОРА № ТД-77',
@@ -192,7 +200,7 @@ export const SAMPLE_CASE_PRESETS: readonly SampleCasePreset[] = [
       ].join('\n'),
       kz: [
         'ЕҢБЕК ШАРТЫН БҰЗУ КЕЗІНДЕГІ ЕСЕП ПАРАҒЫ № ТД-77',
-        'Жұмыс беруші: ТОО TechLogist Astana',
+        'Жұмыс беруші: TechLogist Astana ЖШС',
         'Аты-жөні: Садыков Ерлан Маратович, ЖСН: 910308350912, тел. +7 705 331 09 44',
         'IBAN: KZ82601A861001234567',
         '',
@@ -202,8 +210,8 @@ export const SAMPLE_CASE_PRESETS: readonly SampleCasePreset[] = [
       ].join('\n'),
       en: [
         'FINAL PAYROLL SETTLEMENT SHEET #TD-77',
-        'Employer: ТОО TechLogist Astana',
-        'Employee: Садыков Ерлан Маратович, IIN: 910308350912, Phone: +7 705 331 09 44',
+        'Employer: TechLogist Astana LLC',
+        'Employee: Yerlan M. Sadykov, IIN: 910308350912, Phone: +7 705 331 09 44',
         'Payroll IBAN: KZ82601A861001234567',
         '',
         'Earned wages and accrued unused vacation payout: 460,000 KZT.',
@@ -226,7 +234,11 @@ export const SAMPLE_CASE_PRESETS: readonly SampleCasePreset[] = [
       kz: '100% қайтару тесті',
       en: 'Triggers 100% Refund',
     },
-    customTerms: [],
+    customTerms: {
+      ru: [],
+      kz: [],
+      en: [],
+    },
     rawText: {
       ru: [
         'КАССОВЫЙ ЧЕК № 10492 от 19.12.2026',
@@ -244,7 +256,7 @@ export const SAMPLE_CASE_PRESETS: readonly SampleCasePreset[] = [
       ].join('\n'),
       en: [
         'STANDARD ITEMIZED RECEIPT #10492 (Dec 19, 2026)',
-        'Client: Ахметов Данияр Серикович, IIN: 940815301247, Phone: +7 701 555 48 21',
+        'Client: Daniel S. Akhmetov, IIN: 940815301247, Phone: +7 701 555 48 21',
         '1. Complete blood count test per published price schedule — 3,200 KZT.',
         '2. Standard single-use venipuncture consumables per published schedule — 800 KZT.',
         'Total paid as quoted: 4,000 KZT. Zero extra charges or conditions.',

@@ -1,4 +1,4 @@
-import { scrubResidualServerSecrets } from '../privacy/pii-vault.ts';
+import { scrubServerPayloadWithBip39 } from '../privacy/server-scrubber.ts';
 import type { CaseCategory, UiLanguage } from '../server/store.ts';
 import type { OverpayClient } from './client.ts';
 
@@ -33,7 +33,37 @@ export interface RemedyExecutionReport {
   serverDefenseScrubbedCount: number;
 }
 
-/** Normalizes whitespace and smart quotes to check verbatim grounding of excerpts against redacted source text. */
+/** Preserves partial sunk Overpay spend if Pass 1 succeeded (charging credits) before a Pass-2 error. */
+export class RemedyPartialSpendError extends Error {
+  readonly overpaySessionId: string | null;
+  readonly drafterOrderId: string | null;
+  readonly auditorOrderId: string | null;
+  readonly authorizedCents: number;
+  readonly capturedCents: number;
+  readonly releasedCents: number;
+
+  constructor(
+    message: string,
+    telemetry: {
+      overpaySessionId: string | null;
+      drafterOrderId: string | null;
+      auditorOrderId: string | null;
+      authorizedCents: number;
+      capturedCents: number;
+      releasedCents: number;
+    },
+  ) {
+    super(message);
+    this.name = 'RemedyPartialSpendError';
+    this.overpaySessionId = telemetry.overpaySessionId;
+    this.drafterOrderId = telemetry.drafterOrderId;
+    this.auditorOrderId = telemetry.auditorOrderId;
+    this.authorizedCents = telemetry.authorizedCents;
+    this.capturedCents = telemetry.capturedCents;
+    this.releasedCents = telemetry.releasedCents;
+  }
+}
+
 export function normalizeForQuoteCheck(text: string): string {
   return text
     .toLowerCase()
@@ -43,17 +73,12 @@ export function normalizeForQuoteCheck(text: string): string {
     .trim();
 }
 
-/**
- * Deterministic Quote Grounding Verifier:
- * Rejects hallucinated AI citations that do not appear in the user's actual redacted document!
- */
 export function isExcerptGroundedInSource(sourceText: string, excerpt: string): boolean {
   const normSource = normalizeForQuoteCheck(sourceText);
   const normExcerpt = normalizeForQuoteCheck(excerpt);
   if (normExcerpt.length < 8) return false;
   if (normSource.includes(normExcerpt)) return true;
 
-  // Tolerate minor ellipsis (`...`) splits if both halves >= 10 chars exist in order
   const parts = normExcerpt
     .split(/\.{3}|…/)
     .map((s) => s.trim())
@@ -81,6 +106,23 @@ function extractFirstJsonObject(raw: string): Record<string, unknown> {
   return JSON.parse(candidate.slice(start, end + 1)) as Record<string, unknown>;
 }
 
+/** Extracts surrounding source windows for every grounded excerpt so Pass-2 sees late clauses in 24k-char documents. */
+function buildAuditorContextWindows(cleanText: string, findings: readonly GroundedFinding[]): string {
+  if (cleanText.length <= 5_000) return cleanText;
+  const snippets: string[] = [cleanText.slice(0, 2_000)];
+  const lowerClean = cleanText.toLowerCase();
+  for (const f of findings) {
+    const probe = f.exactExcerpt.trim().slice(0, 32).toLowerCase();
+    const idx = probe ? lowerClean.indexOf(probe) : -1;
+    if (idx >= 1_800) {
+      const start = Math.max(0, idx - 300);
+      const end = Math.min(cleanText.length, idx + f.exactExcerpt.length + 400);
+      snippets.push(`... [offset ${start}] ${cleanText.slice(start, end)} ...`);
+    }
+  }
+  return snippets.join('\n\n').slice(0, 7_500);
+}
+
 const LANGUAGE_NAMES: Record<UiLanguage, string> = {
   ru: 'Russian (Русский)',
   kz: 'Kazakh (Қазақ тілі)',
@@ -93,6 +135,7 @@ export class RemedyEngine {
   readonly #auditorModel: string;
   readonly #fallbackModel: string;
   readonly #sessionCapCents: number;
+  readonly #maxAuthCents: number;
   readonly #judgeModeAllowed: boolean;
 
   constructor(params: {
@@ -101,6 +144,7 @@ export class RemedyEngine {
     auditorModel?: string;
     fallbackModel?: string;
     sessionCapCents?: number;
+    maxAuthCents?: number;
     judgeModeAllowed?: boolean;
   }) {
     this.#overpay = params.overpay;
@@ -108,6 +152,7 @@ export class RemedyEngine {
     this.#auditorModel = params.auditorModel || 'anthropic/claude-haiku-4.5';
     this.#fallbackModel = params.fallbackModel || 'deepseek/deepseek-chat';
     this.#sessionCapCents = params.sessionCapCents ?? 45;
+    this.#maxAuthCents = params.maxAuthCents ?? 25;
     this.#judgeModeAllowed = params.judgeModeAllowed ?? true;
   }
 
@@ -117,8 +162,7 @@ export class RemedyEngine {
     language: UiLanguage;
     redactedDocumentText: string;
   }): Promise<RemedyExecutionReport> {
-    // Defense-in-depth scrub on server in case an API caller skipped the browser PII Vault
-    const { cleanText, scrubbedCount } = scrubResidualServerSecrets(params.redactedDocumentText);
+    const { cleanText, scrubbedCount } = scrubServerPayloadWithBip39(params.redactedDocumentText);
 
     if (!this.#overpay.isConfigured) {
       if (!this.#judgeModeAllowed) {
@@ -133,11 +177,12 @@ export class RemedyEngine {
       });
     }
 
-    // LIVE OVERPAY 2-PASS EXECUTION INSIDE A CAPPED SPEND AUTHORIZATION SESSION
     const session = await this.#overpay.openSpendSession(this.#sessionCapCents, 900);
     let totalAuthorized = 0;
     let totalCaptured = 0;
     let totalReleased = 0;
+    let drafterOrderId: string | null = null;
+    let auditorOrderId: string | null = null;
 
     try {
       const langLabel = LANGUAGE_NAMES[params.language];
@@ -150,29 +195,56 @@ export class RemedyEngine {
         `{"caseSummary": string, "findings": [{"title": string, "severity": "critical"|"high"|"medium", "exactExcerpt": string, "violationBasis": string, "contestedAmountDisplay": string}], "actionSteps": [string], "remedyDocumentTitle": string, "remedyDocumentTemplate": string}`,
       ].join('\n');
 
-      const pass1 = await this.#overpay.runMeteredTurn({
+      const userPrompt = `Case Category: ${params.category}\nTarget Output Language: ${langLabel}\n\n--- REDACTED SOURCE DOCUMENT ---\n${cleanText}`;
+
+      let pass1 = await this.#overpay.runMeteredTurn({
         model: this.#primaryModel,
         fallbackModel: this.#fallbackModel,
         spendAuthorizationId: session.id,
+        authorizationCents: this.#maxAuthCents,
         clientSessionId: `overrule:${params.orderId}`,
         idempotencyKey: `overrule-${params.orderId}-pass1`,
-        maxTokens: 1800,
+        maxTokens: 2600,
         messages: [
           { role: 'system', content: drafterSystem },
-          {
-            role: 'user',
-            content: `Case Category: ${params.category}\nTarget Output Language: ${langLabel}\n\n--- REDACTED SOURCE DOCUMENT ---\n${cleanText}`,
-          },
+          { role: 'user', content: userPrompt },
         ],
       });
 
+      drafterOrderId = pass1.orderId;
       totalAuthorized += pass1.authorizedCents;
       totalCaptured += pass1.capturedCents;
       totalReleased += pass1.releasedCents;
 
-      const drafted = extractFirstJsonObject(pass1.text);
-      const rawFindings = Array.isArray(drafted.findings) ? drafted.findings : [];
+      let drafted: Record<string, unknown>;
+      try {
+        drafted = extractFirstJsonObject(pass1.text);
+      } catch {
+        // Retry once on fallback model if primary returned malformed/truncated JSON
+        if (this.#fallbackModel && this.#fallbackModel !== pass1.modelUsed) {
+          pass1 = await this.#overpay.runMeteredTurn({
+            model: this.#fallbackModel,
+            spendAuthorizationId: session.id,
+            authorizationCents: this.#maxAuthCents,
+            clientSessionId: `overrule:${params.orderId}`,
+            idempotencyKey: `overrule-${params.orderId}-pass1-jsonretry`,
+            maxTokens: 2600,
+            messages: [
+              { role: 'system', content: drafterSystem },
+              { role: 'user', content: userPrompt },
+            ],
+          });
+          drafterOrderId = pass1.orderId;
+          totalAuthorized += pass1.authorizedCents;
+          totalCaptured += pass1.capturedCents;
+          totalReleased += pass1.releasedCents;
+          drafted = extractFirstJsonObject(pass1.text);
+        } else {
+          throw new Error('Pass-1 model output was not valid JSON');
+        }
+      }
 
+      const rawFindings = Array.isArray(drafted.findings) ? drafted.findings : [];
       const groundedFindings: GroundedFinding[] = [];
       let strippedHallucinationsCount = 0;
 
@@ -220,10 +292,9 @@ export class RemedyEngine {
         };
       }
 
-      // Pass 2: Independent Skeptical Auditor Model verifies material actionability
       const auditorSystem = [
         `You are Overrule Pass-2 Skeptical Outcome Auditor.`,
-        `Given a redacted document and source-verified excerpts from Pass 1, decide whether at least one finding gives the customer a real, concrete dispute, overcharge recovery, or protective action.`,
+        `Given redacted document context windows and source-verified excerpts from Pass 1, decide whether at least one finding gives the customer a real, concrete dispute, overcharge recovery, or protective action.`,
         `If the document is actually a routine, transparent, lawful receipt with no unfair fees or risks, return verdict "NO_ACTIONABLE_CLAIM" so the customer gets their money back.`,
         `Respond strictly as JSON in ${langLabel}: {"verdict": "ACTIONABLE" | "NO_ACTIONABLE_CLAIM", "auditorNote": string}`,
       ].join('\n');
@@ -232,22 +303,24 @@ export class RemedyEngine {
         model: this.#auditorModel,
         fallbackModel: this.#primaryModel,
         spendAuthorizationId: session.id,
+        authorizationCents: this.#maxAuthCents,
         clientSessionId: `overrule:${params.orderId}`,
         idempotencyKey: `overrule-${params.orderId}-pass2`,
-        maxTokens: 450,
+        maxTokens: 500,
         messages: [
           { role: 'system', content: auditorSystem },
           {
             role: 'user',
             content: JSON.stringify({
               category: params.category,
-              sourcePreview: cleanText.slice(0, 4000),
+              sourceContextWindows: buildAuditorContextWindows(cleanText, groundedFindings),
               groundedFindings,
             }),
           },
         ],
       });
 
+      auditorOrderId = pass2.orderId;
       totalAuthorized += pass2.authorizedCents;
       totalCaptured += pass2.capturedCents;
       totalReleased += pass2.releasedCents;
@@ -278,17 +351,20 @@ export class RemedyEngine {
         releasedCents: Number(totalReleased.toFixed(4)),
         serverDefenseScrubbedCount: scrubbedCount,
       };
+    } catch (err) {
+      throw new RemedyPartialSpendError(err instanceof Error ? err.message : 'Overpay execution failed', {
+        overpaySessionId: session.id,
+        drafterOrderId,
+        auditorOrderId,
+        authorizedCents: Number(totalAuthorized.toFixed(4)),
+        capturedCents: Number(totalCaptured.toFixed(4)),
+        releasedCents: Number(totalReleased.toFixed(4)),
+      });
     } finally {
       await this.#overpay.closeSpendSession(session.id);
     }
   }
 
-  /**
-   * Judge Mode Deterministic 2-Pass Simulator (used ONLY when `OVERPAY_TOKEN` is unconfigured).
-   * Explicitly tagged `inferenceMode: 'judge_simulated'` everywhere in API & UI!
-   * Uses the exact same deterministic quote-grounding verifier against `cleanText` so judges can test
-   * both actionable disputes (with real local PII Vault re-hydration!) AND clean-bill automatic refunds!
-   */
   #runJudgeSimulatedTwoPass(args: {
     orderId: string;
     category: CaseCategory;
@@ -301,24 +377,30 @@ export class RemedyEngine {
       .map((l) => l.trim())
       .filter((l) => l.length >= 16);
 
-    // Detect clean/fair receipt scenarios (triggers real Outcome Guarantee Refund path!)
-    const lower = args.cleanText.toLowerCase();
+    const stripNegatedZeroFees = (s: string) =>
+      s.replace(
+        /\b(?:zero|no|0|без)\s+(?:hidden\s+|additional\s+|extra\s+)?(?:fees?|penalt(?:y|ies)|overcharges?|скрытых\s+комисси[йи]|штраф(?:а|ов)|пен[еий])/gi,
+        '',
+      );
+    const lower = stripNegatedZeroFees(args.cleanText).toLowerCase();
     const hasRiskSignals =
-      /(?:пен[яи]|штраф|комисси|неустойк|удержан|блокировк|арест|просроч|скрыт|дублир|навязан|страховк|контрол|угроз|penalty|overcharge|duplicate|late fee|garnish|withheld|hidden|unilateral|айыппұл|өсімпұл|ұстап қалу|бұғаттау)/i.test(
+      /(?:пен[яи]|штраф|комисси|неустойк|удержан|блокировк|арест|просроч|скрыт|дублир|навязан|страховк|контрол|угроз|penalty|overcharge|duplicate|late fee|garnish|withheld|hidden|unilateral|rollover|айыппұл|өсімпұл|ұстап қалу|бұғаттау)/i.test(
         lower,
       );
 
     const candidateFindings: GroundedFinding[] = [];
     if (hasRiskSignals) {
       for (const line of lines) {
+        const sanitizedLine = stripNegatedZeroFees(line);
         if (
-          /(?:пен[яи]|штраф|комисси|неустойк|удержан|страховк|дублир|penalty|fee|duplicate|overcharge|withheld|unilateral|айыппұл|өсімпұл|комиссия|ұстап)/i.test(
-            line,
+          /(?:пен[яи]|штраф|комисси|неустойк|удержан|страховк|дублир|penalty|fee|duplicate|overcharge|withheld|unilateral|rollover|айыппұл|өсімпұл|комиссия|ұстап)/i.test(
+            sanitizedLine,
           )
         ) {
           const excerpt = line.slice(0, 140);
           if (isExcerptGroundedInSource(args.cleanText, excerpt)) {
-            const currencyMatch = line.match(/\d[\d\s.,]*\s*(?:₸|тенге|тг|KZT|\$|USD)\b/i) ??
+            const currencyMatch =
+              line.match(/\d[\d\s.,]*\s*(?:₸|тенге|тг|KZT|\$|USD)\b/i) ??
               line.match(/\d[\d\s.,]*(?:₸|\$)/i) ??
               line.match(/\d[\d\s.,]*%/);
             candidateFindings.push({
@@ -345,7 +427,6 @@ export class RemedyEngine {
       }
     }
 
-    // Preserve any placeholders present in cleanText ({{PERSON_1}}, {{IIN_1}}, {{IBAN_1}}, {{PHONE_1}})
     const personTok = (args.cleanText.match(/\{\{PERSON_\d+\}\}/) ?? ['{{PERSON_1}}'])[0];
     const iinTok = (args.cleanText.match(/\{\{IIN_\d+\}\}/) ?? ['{{IIN_1}}'])[0];
     const ibanTok = (args.cleanText.match(/\{\{IBAN_\d+\}\}/) ?? ['{{IBAN_1}}'])[0];
@@ -365,10 +446,10 @@ export class RemedyEngine {
         strippedHallucinationsCount: 0,
         auditorNote:
           args.language === 'ru'
-            ? '[SIMULATED] Независимый аудитор Pass-2 подтвердил 0 оснований для спора по цитатам документа → Оформлен 100% возврат и активирован бесплатный ваучер замены.'
+            ? '[SIMULATED] Независимый аудитор Pass-2 подтвердил 0 оснований для спора по цитатам документа → Оформлен 100% возврат.'
             : args.language === 'kz'
-              ? '[SIMULATED] Pass-2 тәуелсіз аудиторы құжат дәйексөздері бойынша 0 дау негізін растады → 100% қайтару және тегін ауыстыру ваучері іске қосылды.'
-              : '[SIMULATED] Pass-2 Auditor confirmed 0 actionable claims against source excerpts → Full refund & instant replacement voucher unlocked.',
+              ? '[SIMULATED] Pass-2 тәуелсіз аудиторы құжат дәйексөздері бойынша 0 дау негізін растады → 100% қайтару рәсімделді.'
+              : '[SIMULATED] Pass-2 Auditor confirmed 0 actionable claims against source excerpts → 100% Outcome Guarantee refund issued.',
         actionSteps: [],
         remedyDocumentTitle: '',
         remedyDocumentTemplate: '',
@@ -384,9 +465,14 @@ export class RemedyEngine {
       };
     }
 
-    const excerptBullets = candidateFindings.map((f, idx) => `${idx + 1}. "${f.exactExcerpt}" — ${f.violationBasis}`).join('\n');
+    const excerptBullets = candidateFindings
+      .map((f, idx) => `${idx + 1}. "${f.exactExcerpt}" — ${f.violationBasis}`)
+      .join('\n');
 
-    const templateByLang: Record<UiLanguage, { summary: string; title: string; steps: string[]; doc: string; audit: string }> = {
+    const templateByLang: Record<
+      UiLanguage,
+      { summary: string; title: string; steps: string[]; doc: string; audit: string }
+    > = {
       ru: {
         summary: `[SIMULATED] Обнаружено и подтверждено точными цитатами из документа: ${candidateFindings.length} основания для оспаривания и перерасчёта.`,
         title: 'Досудебная претензия и требование о перерасчёте / снятии неправомерных начислений',

@@ -12,7 +12,7 @@
  */
 import assert from 'node:assert/strict';
 import { LiveZcashWatchScanner } from '../zcash/watcher.ts';
-import { formatZatoshisToZec } from '../zcash/zip321.ts';
+import { formatZatoshisToZec, validateShieldedZcashAddress } from '../zcash/zip321.ts';
 import { BillingReconciler } from '../server/billing.ts';
 import { OverruleStore } from '../server/store.ts';
 
@@ -33,12 +33,19 @@ async function main(): Promise<void> {
     network: 'testnet',
     ufvk: PUBLIC_TESTNET_AUDIT_UFVK,
     birthdayHeight: PUBLIC_TESTNET_BIRTHDAY,
+    channelIdleMs: 0,
   });
 
-  const store = new OverruleStore(':memory:');
+  const store = new OverruleStore(':memory:', 'live_testnet_verification_hmac_secret_32b');
   try {
-    // Derive address #0 of this watch-only UFVK and register an unpaid order expecting payment there
+    // Derive address #0 and #1 of this watch-only UFVK and verify full ZIP-316 Bech32m/F4Jumble cryptographic validity
     const watchedAddress = await scanner.deriveOrderAddress(0);
+    const secondOrderAddress = await scanner.deriveOrderAddress(1);
+    const addrCheck0 = await validateShieldedZcashAddress(watchedAddress, 'testnet', true);
+    const addrCheck1 = await validateShieldedZcashAddress(secondOrderAddress, 'testnet', true);
+    assert.equal(addrCheck0.valid, true, `Order #0 address failed ZIP-316 check: ${addrCheck0.reason}`);
+    assert.equal(addrCheck1.valid, true, `Order #1 address failed ZIP-316 check: ${addrCheck1.reason}`);
+    assert.notEqual(watchedAddress, secondOrderAddress, 'Diversified order addresses must be distinct');
     console.log(`[test:live] Derived watch-only shielded Unified Address: ${watchedAddress}`);
 
     const order = store.createOrder({
@@ -66,7 +73,12 @@ async function main(): Promise<void> {
       requiredConfirmations: 1,
     });
 
-    const report = await reconciler.pollAndReconcile();
+    const snapshot = await scanner.scanIncoming();
+    const rawTxOutput = snapshot.outputs.find((o) => o.txid === EXPECTED_REAL_TXID);
+    assert.ok(rawTxOutput, `Expected real mined testnet txid ${EXPECTED_REAL_TXID} to be trial-decrypted`);
+    assert.ok(rawTxOutput.memoText && rawTxOutput.memoText.length > 0, 'Expected decrypted ZIP-302 memo');
+
+    const report = reconciler.reconcileSnapshot(snapshot);
     console.log(`[test:live] Scan complete at chain tip height ${report.chainTipHeight}!`);
     console.log(`[test:live] Matched shielded outputs: ${report.matchedOutputs}`);
 
@@ -77,17 +89,24 @@ async function main(): Promise<void> {
     assert.ok(payments.length >= 1, 'Expected at least 1 real decrypted shielded payment on testnet');
 
     const foundExpected = payments.find((p) => p.txid === EXPECTED_REAL_TXID);
-    assert.ok(foundExpected, `Expected real mined testnet txid ${EXPECTED_REAL_TXID} to be trial-decrypted`);
+    assert.ok(foundExpected, `Expected ${EXPECTED_REAL_TXID} in reconciled order payments`);
     assert.ok(foundExpected.minedHeight !== null && foundExpected.minedHeight >= 4_762_673);
     assert.ok(foundExpected.confirmations >= 100);
-    assert.ok(foundExpected.memoText && foundExpected.memoText.length > 0, 'Expected decrypted ZIP-302 memo');
+    assert.equal(
+      foundExpected.protocolMemoTag,
+      null,
+      'Non-protocol user memo text must never be persisted to SQLite',
+    );
+
+    const rawMemoByKey = new Map(snapshot.outputs.map((o) => [`${o.txid}:${o.outputIndex}`, o.memoText ?? '']));
 
     console.log('\n=== LIVE ZCASH TESTNET VERIFICATION PASSED ===');
     console.log(`Order Status       : ${settled.status.toUpperCase()}`);
     console.log(`Decrypted Notes    : ${payments.length} real Ironwood shielded outputs`);
     for (const p of payments.slice(0, 6)) {
+      const decryptedMemo = rawMemoByKey.get(`${p.txid}:${p.outputIndex}`) ?? '';
       console.log(
-        `  - txid=${p.txid} | height=${p.minedHeight} (${p.confirmations} confs) | amount=${formatZatoshisToZec(p.amountZatoshis)} TAZ | matchedBy=${p.matchedBy} | memo=${(p.memoText ?? '').slice(0, 36)}...`,
+        `  - txid=${p.txid} | height=${p.minedHeight} (${p.confirmations} confs) | amount=${formatZatoshisToZec(p.amountZatoshis)} TAZ | matchedBy=${p.matchedBy} | decryptedMemo=${decryptedMemo.slice(0, 36)}...`,
       );
     }
   } finally {
